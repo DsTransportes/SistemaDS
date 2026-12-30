@@ -57,6 +57,9 @@ export interface Usuario {
   passwordHash: string; // PBKDF2/SHA256 hash no protótipo; Supabase Auth em prod
   inativadoEm?: string | null;
   inativadoPor?: string | null;
+  excluido?: boolean;
+  excluidoEm?: string | null;
+  excluidoPor?: string | null;
   ultimoLoginEm?: string | null;
   criadoPor?: string | null;
   criadoEm: string;

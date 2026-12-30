@@ -45,6 +45,13 @@ const patchUserSchema = z.discriminatedUnion("action", [
     action: z.literal("toggleActive"),
     userId: z.string().uuid("Usuário inválido."),
   }),
+  z.object({
+    action: z.literal("deleteDeactivated"),
+    userId: z.string().uuid("Usuário inválido."),
+  }),
+  z.object({
+    action: z.literal("purgeDeactivated"),
+  }),
 ]);
 
 export async function POST(request: Request) {
@@ -211,6 +218,73 @@ export async function PATCH(request: Request) {
   const payload = parsed.data;
   const masterEmail = getMasterAdminEmail();
 
+  if (payload.action === "purgeDeactivated") {
+    const { data: candidates, error: listErr } = await admin
+      .from("usuarios")
+      .select("*")
+      .eq("ativo", false)
+      .eq("excluido", false)
+      .eq("is_master_admin", false);
+
+    if (listErr) {
+      return NextResponse.json(
+        { ok: false, message: listErr.message },
+        { status: 400 }
+      );
+    }
+
+    const eligible = (candidates ?? []).filter((row) => {
+      const mapped = mapUsuarioRow(row as Record<string, unknown>);
+      return (
+        mapped.id !== ctx.currentUser.id &&
+        !isMasterAdminEmail(mapped.email) &&
+        canManageUserTarget(ctx.currentUser, mapped)
+      );
+    });
+
+    if (eligible.length === 0) {
+      return NextResponse.json(
+        {
+          ok: false,
+          message: "Nenhum acesso desativado elegível para exclusão.",
+        },
+        { status: 400 }
+      );
+    }
+
+    const now = new Date().toISOString();
+    let purged = 0;
+
+    for (const row of eligible) {
+      const authUid = row.auth_user_id ? String(row.auth_user_id) : null;
+      const { error: updErr } = await ctx.supabase
+        .from("usuarios")
+        .update({
+          auth_user_id: null,
+          ativo: false,
+          excluido: true,
+          excluido_em: now,
+          excluido_por: ctx.currentUser.id,
+          atualizado_em: now,
+        })
+        .eq("id", row.id);
+
+      if (updErr) {
+        return NextResponse.json(
+          { ok: false, message: updErr.message },
+          { status: 400 }
+        );
+      }
+
+      if (authUid) {
+        await admin.auth.admin.deleteUser(authUid);
+      }
+      purged += 1;
+    }
+
+    return NextResponse.json({ ok: true, count: purged });
+  }
+
   const { data: targetRow, error: targetErr } = await admin
     .from("usuarios")
     .select("*")
@@ -311,6 +385,65 @@ export async function PATCH(request: Request) {
       registroId: target.id,
       detalhes: `Senha de acesso redefinida por ${ctx.currentUser.nome} para ${target.nome} (${target.codigoPessoal}).`,
     });
+
+    return NextResponse.json({ ok: true });
+  }
+
+  if (payload.action === "deleteDeactivated") {
+    if (payload.userId === ctx.currentUser.id) {
+      return NextResponse.json(
+        { ok: false, message: "Você não pode excluir seu próprio usuário." },
+        { status: 400 }
+      );
+    }
+    if (target.isMasterAdmin || isMasterAdminEmail(target.email)) {
+      return NextResponse.json(
+        {
+          ok: false,
+          message: `O administrador master (${masterEmail}) nunca pode ser excluído.`,
+        },
+        { status: 403 }
+      );
+    }
+    if (target.ativo) {
+      return NextResponse.json(
+        {
+          ok: false,
+          message: "Desative o acesso antes de excluí-lo da lista.",
+        },
+        { status: 400 }
+      );
+    }
+    if (target.excluido) {
+      return NextResponse.json(
+        { ok: false, message: "Este acesso já foi removido da lista." },
+        { status: 400 }
+      );
+    }
+
+    const now = new Date().toISOString();
+    const { error: delErr } = await ctx.supabase
+      .from("usuarios")
+      .update({
+        auth_user_id: null,
+        ativo: false,
+        excluido: true,
+        excluido_em: now,
+        excluido_por: ctx.currentUser.id,
+        atualizado_em: now,
+      })
+      .eq("id", payload.userId);
+
+    if (delErr) {
+      return NextResponse.json(
+        { ok: false, message: delErr.message },
+        { status: 400 }
+      );
+    }
+
+    if (authUserId) {
+      await admin.auth.admin.deleteUser(authUserId);
+    }
 
     return NextResponse.json({ ok: true });
   }

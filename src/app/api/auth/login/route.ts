@@ -58,11 +58,11 @@ export async function POST(request: Request) {
 
   const { data: usuario } = await supabase
     .from("usuarios")
-    .select("id, nome, email, perfil, codigo_pessoal, ativo")
+    .select("id, nome, email, perfil, codigo_pessoal, ativo, excluido")
     .eq("auth_user_id", data.user.id)
     .maybeSingle();
 
-  if (!usuario || !usuario.ativo) {
+  if (!usuario || !usuario.ativo || usuario.excluido) {
     await supabase.auth.signOut();
     return NextResponse.json(
       {

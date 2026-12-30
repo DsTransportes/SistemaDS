@@ -33,6 +33,8 @@ import {
 } from "@/lib/wms-engine";
 import {
   createManagedUser,
+  deleteDeactivatedManagedUser,
+  purgeAllDeactivatedManagedUsers,
   resetManagedUserPassword,
   toggleUserActiveSoftDelete,
   updateManagedUser,
@@ -172,6 +174,15 @@ interface WmsContextValue {
   toggleUserActive: (userId: string) => Promise<{
     ok: boolean;
     ativo?: boolean;
+    message?: string;
+  }>;
+  deleteDeactivatedUser: (userId: string) => Promise<{
+    ok: boolean;
+    message?: string;
+  }>;
+  purgeDeactivatedUsers: () => Promise<{
+    ok: boolean;
+    count?: number;
     message?: string;
   }>;
 }
@@ -424,7 +435,9 @@ export function WmsProvider({ children }: { children: React.ReactNode }) {
       return supabaseUser;
     }
     if (!currentUserId) return null;
-    const found = state.usuarios.find((u) => u.id === currentUserId);
+    const found = state.usuarios.find(
+      (u) => u.id === currentUserId && !u.excluido
+    );
     if (!found || !found.ativo) return null;
     return found;
   }, [dataMode, supabaseUser, currentUserId, state.usuarios]);
@@ -583,8 +596,9 @@ export function WmsProvider({ children }: { children: React.ReactNode }) {
 
       const target = state.usuarios.find(
         (u) =>
-          u.codigoPessoal.toUpperCase() === clean.toUpperCase() ||
-          u.email.toLowerCase() === clean.toLowerCase()
+          !u.excluido &&
+          (u.codigoPessoal.toUpperCase() === clean.toUpperCase() ||
+            u.email.toLowerCase() === clean.toLowerCase())
       );
       if (!target) {
         return {
@@ -1037,6 +1051,54 @@ export function WmsProvider({ children }: { children: React.ReactNode }) {
     [dataMode, currentUser, state, persistAndBroadcast, refreshSupabaseState]
   );
 
+  const deleteDeactivatedUser = useCallback(
+    async (userId: string) => {
+      if (!currentUser) return { ok: false, message: "Não autenticado." };
+
+      if (dataMode === "supabase") {
+        const { data } = await callApiJson<{
+          ok: boolean;
+          message?: string;
+        }>(
+          "/api/wms/users",
+          { action: "deleteDeactivated", userId },
+          "PATCH"
+        );
+
+        if (!data.ok) return { ok: false, message: data.message };
+        await refreshSupabaseState();
+        return { ok: true };
+      }
+
+      const res = deleteDeactivatedManagedUser(state, currentUser, userId);
+      if (!res.ok) return { ok: false, message: res.message };
+      persistAndBroadcast(res.nextState);
+      return { ok: true };
+    },
+    [dataMode, currentUser, state, persistAndBroadcast, refreshSupabaseState]
+  );
+
+  const purgeDeactivatedUsers = useCallback(async () => {
+    if (!currentUser) return { ok: false, message: "Não autenticado." };
+
+    if (dataMode === "supabase") {
+      const { data } = await callApiJson<{
+        ok: boolean;
+        count?: number;
+        message?: string;
+      }>("/api/wms/users", { action: "purgeDeactivated" }, "PATCH");
+
+      if (!data.ok) return { ok: false, message: data.message };
+      await refreshSupabaseState();
+      return { ok: true, count: data.count };
+    }
+
+    const res = purgeAllDeactivatedManagedUsers(state, currentUser);
+    if (!res.ok) return { ok: false, message: res.message };
+    persistAndBroadcast(res.nextState);
+    return { ok: true, count: res.count };
+  }, [dataMode, currentUser, state, persistAndBroadcast, refreshSupabaseState]);
+
   const value: WmsContextValue = useMemo(
     () => ({
       ready,
@@ -1065,6 +1127,8 @@ export function WmsProvider({ children }: { children: React.ReactNode }) {
       updateUser,
       resetUserPassword,
       toggleUserActive,
+      deleteDeactivatedUser,
+      purgeDeactivatedUsers,
     }),
     [
       ready,
@@ -1092,6 +1156,8 @@ export function WmsProvider({ children }: { children: React.ReactNode }) {
       updateUser,
       resetUserPassword,
       toggleUserActive,
+      deleteDeactivatedUser,
+      purgeDeactivatedUsers,
     ]
   );
 

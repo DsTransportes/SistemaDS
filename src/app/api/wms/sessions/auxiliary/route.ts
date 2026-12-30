@@ -50,6 +50,7 @@ export async function POST(request: Request) {
     const { data: target } = await admin
       .from("usuarios")
       .select("id, nome, codigo_pessoal, ativo")
+      .eq("excluido", false)
       .or(`codigo_pessoal.eq.${cleanUpper},email.eq.${cleanLower}`)
       .maybeSingle();
 

@@ -9,6 +9,7 @@ import {
   Lock,
   Pencil,
   ShieldCheck,
+  Trash2,
   UserCheck,
   UserPlus,
   UserX,
@@ -42,6 +43,8 @@ export default function GestaoUsuariosPage() {
     updateUser,
     resetUserPassword,
     toggleUserActive,
+    deleteDeactivatedUser,
+    purgeDeactivatedUsers,
   } = useWms();
 
   const [nome, setNome] = useState("");
@@ -51,6 +54,9 @@ export default function GestaoUsuariosPage() {
   const [permissoes, setPermissoes] = useState<PermissoesUsuario>(() =>
     getDefaultPermissionsForPerfil("CONFERENTE")
   );
+  const [statusFilter, setStatusFilter] = useState<
+    "TODOS" | "ATIVOS" | "INATIVOS"
+  >("TODOS");
   const [feedback, setFeedback] = useState<{
     type: "ok" | "err";
     text: string;
@@ -68,6 +74,22 @@ export default function GestaoUsuariosPage() {
 
   const isMaster = isMasterAdminUser(currentUser);
   const canCreateUsers = canCreateAnyUsers(currentUser);
+
+  const visibleUsers = state.usuarios.filter((u) => !u.excluido);
+  const activeCount = visibleUsers.filter((u) => u.ativo).length;
+  const inactiveCount = visibleUsers.filter((u) => !u.ativo).length;
+  const deletableInactiveCount = visibleUsers.filter(
+    (u) =>
+      !u.ativo &&
+      !isMasterAdminUser(u) &&
+      u.id !== currentUser?.id &&
+      canManageUserTarget(currentUser, u)
+  ).length;
+  const filteredUsers = visibleUsers.filter((u) => {
+    if (statusFilter === "ATIVOS") return u.ativo;
+    if (statusFilter === "INATIVOS") return !u.ativo;
+    return true;
+  });
 
   const toggleCreatePermission = (key: PermissaoKey) => {
     setPermissoes((prev) => ({ ...prev, [key]: !prev[key] }));
@@ -327,18 +349,94 @@ export default function GestaoUsuariosPage() {
         )}
 
         <section className="rounded-2xl border border-[#E2E8F0] bg-white shadow-2xs overflow-hidden">
-          <div className="border-b border-[#E2E8F0] bg-[#F4F7F9] px-5 py-3 flex flex-wrap items-center justify-between gap-2">
+          <div className="border-b border-[#E2E8F0] bg-[#F4F7F9] px-5 py-3 flex flex-wrap items-center justify-between gap-3">
             <div className="flex items-center gap-2 text-xs font-bold text-[#0B1C26]">
               <ShieldCheck className="h-4 w-4 text-[#10B981]" />
               <span>
-                Contas Cadastradas ({state.usuarios.length}) — Histórico imutável
-                preservado por Soft Delete
+                Contas na Aba ({visibleUsers.length}) — Histórico logístico
+                mantido íntegro
               </span>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              <div className="inline-flex rounded-xl border border-[#E2E8F0] bg-white p-0.5 text-[11px] font-semibold">
+                <button
+                  type="button"
+                  onClick={() => setStatusFilter("TODOS")}
+                  className={`rounded-lg px-2.5 py-1 transition ${
+                    statusFilter === "TODOS"
+                      ? "bg-[#0B1C26] text-white"
+                      : "text-[#64748B] hover:text-[#0B1C26]"
+                  }`}
+                >
+                  Todos ({visibleUsers.length})
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setStatusFilter("ATIVOS")}
+                  className={`rounded-lg px-2.5 py-1 transition ${
+                    statusFilter === "ATIVOS"
+                      ? "bg-[#10B981] text-white"
+                      : "text-[#64748B] hover:text-[#0B1C26]"
+                  }`}
+                >
+                  Ativos ({activeCount})
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setStatusFilter("INATIVOS")}
+                  className={`rounded-lg px-2.5 py-1 transition ${
+                    statusFilter === "INATIVOS"
+                      ? "bg-[#EF4444] text-white"
+                      : "text-[#64748B] hover:text-[#0B1C26]"
+                  }`}
+                >
+                  Desativados ({inactiveCount})
+                </button>
+              </div>
+
+              {deletableInactiveCount > 0 && (
+                <TactileButton
+                  type="button"
+                  onClick={async () => {
+                    if (
+                      typeof window !== "undefined" &&
+                      !window.confirm(
+                        `Excluir ${deletableInactiveCount} acesso(s) desativado(s) desta aba? O histórico de conferências anteriores continuará preservado.`
+                      )
+                    ) {
+                      return;
+                    }
+                    const r = await purgeDeactivatedUsers();
+                    if (!r.ok) {
+                      setFeedback({
+                        type: "err",
+                        text: r.message || "Falha ao excluir desativados.",
+                      });
+                    } else {
+                      setStatusFilter("ATIVOS");
+                      setFeedback({
+                        type: "ok",
+                        text: `${r.count} acesso(s) desativado(s) removido(s) da visualização com histórico preservado.`,
+                      });
+                    }
+                  }}
+                  className="inline-flex items-center gap-1.5 rounded-xl border border-[#EF4444]/40 bg-[#FEE2E2] px-3 py-1.5 text-[11px] font-bold text-[#991B1B] hover:bg-[#FEE2E2]/80"
+                >
+                  <Trash2 className="h-3.5 w-3.5" />
+                  <span>Excluir Desativados ({deletableInactiveCount})</span>
+                </TactileButton>
+              )}
             </div>
           </div>
 
           <div className="divide-y divide-slate-100">
-            {state.usuarios.map((u) => {
+            {filteredUsers.length === 0 && (
+              <div className="p-6 text-center text-xs text-[#64748B]">
+                Nenhuma conta encontrada neste filtro.
+              </div>
+            )}
+            {filteredUsers.map((u) => {
               const targetIsMaster = isMasterAdminUser(u);
               const canManageTarget = canManageUserTarget(currentUser, u);
               const activePerms = PERMISSION_DEFINITIONS.filter((def) =>
@@ -466,33 +564,67 @@ export default function GestaoUsuariosPage() {
                         </TactileButton>
 
                         {!targetIsMaster && (
-                          <TactileButton
-                            type="button"
-                            disabled={u.id === currentUser?.id}
-                            onClick={async () => {
-                              const r = await toggleUserActive(u.id);
-                              if (!r.ok) {
-                                setFeedback({
-                                  type: "err",
-                                  text: r.message || "Erro",
-                                });
-                              } else {
-                                setFeedback({
-                                  type: "ok",
-                                  text: r.ativo
-                                    ? `Acesso reativado para ${u.nome}.`
-                                    : `Acesso inativado para ${u.nome} (${u.codigoPessoal}). Histórico preservado.`,
-                                });
-                              }
-                            }}
-                            className={`inline-flex items-center gap-1 rounded-xl px-2.5 py-1.5 text-xs font-bold disabled:opacity-40 ${
-                              u.ativo
-                                ? "border border-[#EF4444]/40 bg-[#FEE2E2] text-[#991B1B]"
-                                : "border border-[#10B981]/40 bg-[#D1FAE5] text-[#065F46]"
-                            }`}
-                          >
-                            {u.ativo ? "Inativar Acesso" : "Reativar Acesso"}
-                          </TactileButton>
+                          <>
+                            <TactileButton
+                              type="button"
+                              disabled={u.id === currentUser?.id}
+                              onClick={async () => {
+                                const r = await toggleUserActive(u.id);
+                                if (!r.ok) {
+                                  setFeedback({
+                                    type: "err",
+                                    text: r.message || "Erro",
+                                  });
+                                } else {
+                                  setFeedback({
+                                    type: "ok",
+                                    text: r.ativo
+                                      ? `Acesso reativado para ${u.nome}.`
+                                      : `Acesso inativado para ${u.nome} (${u.codigoPessoal}). Histórico preservado.`,
+                                  });
+                                }
+                              }}
+                              className={`inline-flex items-center gap-1 rounded-xl px-2.5 py-1.5 text-xs font-bold disabled:opacity-40 ${
+                                u.ativo
+                                  ? "border border-[#EF4444]/40 bg-[#FEE2E2] text-[#991B1B]"
+                                  : "border border-[#10B981]/40 bg-[#D1FAE5] text-[#065F46]"
+                              }`}
+                            >
+                              {u.ativo ? "Inativar Acesso" : "Reativar Acesso"}
+                            </TactileButton>
+
+                            {!u.ativo && u.id !== currentUser?.id && (
+                              <TactileButton
+                                type="button"
+                                onClick={async () => {
+                                  if (
+                                    typeof window !== "undefined" &&
+                                    !window.confirm(
+                                      `Excluir o acesso desativado de ${u.nome} (${u.codigoPessoal}) desta aba? O histórico de conferências anteriores continuará preservado.`
+                                    )
+                                  ) {
+                                    return;
+                                  }
+                                  const r = await deleteDeactivatedUser(u.id);
+                                  if (!r.ok) {
+                                    setFeedback({
+                                      type: "err",
+                                      text: r.message || "Erro ao excluir acesso.",
+                                    });
+                                  } else {
+                                    setFeedback({
+                                      type: "ok",
+                                      text: `Acesso desativado de ${u.nome} (${u.codigoPessoal}) removido da aba. Histórico mantido íntegro.`,
+                                    });
+                                  }
+                                }}
+                                className="inline-flex items-center gap-1 rounded-xl border border-[#EF4444] bg-[#EF4444] px-2.5 py-1.5 text-xs font-bold text-white hover:bg-rose-600"
+                              >
+                                <Trash2 className="h-3.5 w-3.5" />
+                                <span>Excluir Acesso</span>
+                              </TactileButton>
+                            )}
+                          </>
                         )}
                       </>
                     )}

@@ -345,7 +345,9 @@ export default function LoginPage() {
               </p>
 
               <div className="grid gap-2 sm:grid-cols-2">
-                {state.usuarios.map((u) => (
+                {state.usuarios
+                  .filter((u) => !u.excluido)
+                  .map((u) => (
                   <TactileButton
                     key={u.id}
                     type="button"

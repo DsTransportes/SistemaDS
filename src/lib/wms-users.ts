@@ -45,7 +45,11 @@ export async function createManagedUser(
   }
 
   const emailNorm = params.email.trim().toLowerCase();
-  if (state.usuarios.some((u) => u.email.toLowerCase() === emailNorm)) {
+  if (
+    state.usuarios.some(
+      (u) => !u.excluido && u.email.toLowerCase() === emailNorm
+    )
+  ) {
     return { ok: false, message: "Já existe um usuário cadastrado com este e-mail." };
   }
 
@@ -241,7 +245,7 @@ export function toggleUserActiveSoftDelete(
     return { ok: false, message: "Você não pode inativar seu próprio usuário conectado." };
   }
 
-  const target = state.usuarios.find((u) => u.id === targetUserId);
+  const target = state.usuarios.find((u) => u.id === targetUserId && !u.excluido);
   if (!target) return { ok: false, message: "Usuário não encontrado." };
 
   if (target.isMasterAdmin || isMasterAdminEmail(target.email)) {
@@ -291,6 +295,131 @@ export function toggleUserActiveSoftDelete(
           : `Acesso inativado imediatamente (Soft Delete) para ${target.nome} (${target.codigoPessoal}).`,
         dadosAnteriores: { ativo: target.ativo },
         dadosNovos: { ativo: nextAtivo },
+      }),
+    },
+  };
+}
+
+export function deleteDeactivatedManagedUser(
+  state: WmsStoreState,
+  actor: Usuario,
+  targetUserId: string
+): { ok: true; nextState: WmsStoreState } | { ok: false; message: string } {
+  if (actor.id === targetUserId) {
+    return { ok: false, message: "Você não pode excluir seu próprio usuário." };
+  }
+
+  const target = state.usuarios.find((u) => u.id === targetUserId && !u.excluido);
+  if (!target) return { ok: false, message: "Usuário não encontrado." };
+
+  if (target.isMasterAdmin || isMasterAdminEmail(target.email)) {
+    return {
+      ok: false,
+      message: `O administrador master ${getMasterAdminEmail()} nunca pode ser excluído.`,
+    };
+  }
+
+  if (target.ativo) {
+    return {
+      ok: false,
+      message: "Desative o acesso antes de excluí-lo da lista.",
+    };
+  }
+
+  if (!canManageUserTarget(actor, target)) {
+    return {
+      ok: false,
+      message: `Sem permissão para excluir ${target.nome}.`,
+    };
+  }
+
+  const now = new Date().toISOString();
+  return {
+    ok: true,
+    nextState: {
+      ...state,
+      usuarios: state.usuarios.map((u) =>
+        u.id === target.id
+          ? {
+              ...u,
+              ativo: false,
+              excluido: true,
+              excluidoEm: now,
+              excluidoPor: actor.id,
+              atualizadoEm: now,
+            }
+          : u
+      ),
+      auditoriaLogs: appendAuditLog(state, {
+        categoria: "USUARIOS",
+        acao: "CONTA_EXCLUIDA_DA_LISTA",
+        tabelaAfetada: "usuarios",
+        registroId: target.id,
+        atorId: actor.id,
+        atorNome: actor.nome,
+        atorCodigo: actor.codigoPessoal,
+        atorPerfil: actor.perfil,
+        detalhes: `Acesso desativado de ${target.nome} (${target.codigoPessoal} / ${target.email}) removido da aba de acessos; histórico de conferências preservado.`,
+        dadosAnteriores: { ativo: false, excluido: false },
+        dadosNovos: { ativo: false, excluido: true },
+      }),
+    },
+  };
+}
+
+export function purgeAllDeactivatedManagedUsers(
+  state: WmsStoreState,
+  actor: Usuario
+): { ok: true; count: number; nextState: WmsStoreState } | { ok: false; message: string } {
+  const candidates = state.usuarios.filter(
+    (u) =>
+      !u.excluido &&
+      !u.ativo &&
+      !u.isMasterAdmin &&
+      !isMasterAdminEmail(u.email) &&
+      u.id !== actor.id &&
+      canManageUserTarget(actor, u)
+  );
+
+  if (candidates.length === 0) {
+    return {
+      ok: false,
+      message: "Nenhum acesso desativado elegível para exclusão.",
+    };
+  }
+
+  const ids = new Set(candidates.map((c) => c.id));
+  const now = new Date().toISOString();
+
+  return {
+    ok: true,
+    count: candidates.length,
+    nextState: {
+      ...state,
+      usuarios: state.usuarios.map((u) =>
+        ids.has(u.id)
+          ? {
+              ...u,
+              ativo: false,
+              excluido: true,
+              excluidoEm: now,
+              excluidoPor: actor.id,
+              atualizadoEm: now,
+            }
+          : u
+      ),
+      auditoriaLogs: appendAuditLog(state, {
+        categoria: "USUARIOS",
+        acao: "CONTA_EXCLUIDA_DA_LISTA",
+        tabelaAfetada: "usuarios",
+        atorId: actor.id,
+        atorNome: actor.nome,
+        atorCodigo: actor.codigoPessoal,
+        atorPerfil: actor.perfil,
+        detalhes: `Limpeza em lote: ${candidates.length} acesso(s) desativado(s) removido(s) da aba de acessos (${candidates
+          .map((c) => c.codigoPessoal)
+          .join(", ")}). Histórico logístico mantido intacto.`,
+        dadosNovos: { count: candidates.length },
       }),
     },
   };

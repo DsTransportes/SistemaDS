@@ -42,13 +42,13 @@ export async function fetchScopedSupabaseContext() {
   }
 
   const currentUser = mapUsuarioRow(usuarioRow as Record<string, unknown>);
-  if (!currentUser.ativo) {
+  if (!currentUser.ativo || currentUser.excluido) {
     await supabase.auth.signOut();
     return {
       ok: false as const,
       status: 403,
       message:
-        "Acesso bloqueado: esta conta foi inativada pela gestão da DS Transportes.",
+        "Acesso bloqueado: esta conta foi inativada ou removida pela gestão da DS Transportes.",
     };
   }
 

@@ -82,38 +82,6 @@ export function createInitialSeedState(now = new Date()): WmsStoreState {
       atualizadoEm: minusDaysISO(now, 45),
       passwordHash: "pending_demo_init",
     },
-    {
-      id: "usr-conf-02",
-      nome: "Juliano Rocha Pereira",
-      email: "juliano.rocha@dstransportes.com.br",
-      perfil: "CONFERENTE",
-      isMasterAdmin: false,
-      permissoes: getDefaultPermissionsForPerfil("CONFERENTE"),
-      codigoPessoal: "CONF-4831",
-      ativo: true,
-      ultimoLoginEm: minusHoursISO(now, 3),
-      criadoPor: "usr-adm-01",
-      criadoEm: minusDaysISO(now, 30),
-      atualizadoEm: minusDaysISO(now, 30),
-      passwordHash: "pending_demo_init",
-    },
-    {
-      id: "usr-conf-03",
-      nome: "Tiago Souza Santos",
-      email: "tiago.souza@dstransportes.com.br",
-      perfil: "CONFERENTE",
-      isMasterAdmin: false,
-      permissoes: getDefaultPermissionsForPerfil("CONFERENTE"),
-      codigoPessoal: "CONF-4812",
-      ativo: false, // Soft delete: histórico preservado, acesso bloqueado imediatamente
-      inativadoEm: minusDaysISO(now, 7),
-      inativadoPor: "usr-adm-01",
-      ultimoLoginEm: minusDaysISO(now, 8),
-      criadoPor: "usr-adm-01",
-      criadoEm: minusDaysISO(now, 120),
-      atualizadoEm: minusDaysISO(now, 7),
-      passwordHash: "pending_demo_init",
-    },
   ];
 
   // Chaves NF-e de 44 dígitos válidas (com dígito verificador Módulo 11 real)
@@ -208,15 +176,7 @@ export function createInitialSeedState(now = new Date()): WmsStoreState {
       conferentePrincipalId: "usr-conf-01",
       conferentePrincipalNome: "Marcos Antônio Silva",
       conferentePrincipalCodigo: "CONF-4829",
-      auxiliares: [
-        {
-          usuarioId: "usr-conf-02",
-          nome: "Juliano Rocha Pereira",
-          codigoPessoal: "CONF-4831",
-          adicionadoEm: minusHoursISO(now, 0.5),
-          adicionadoPor: "usr-conf-01",
-        },
-      ],
+      auxiliares: [],
       status: "EM_CONFERENCIA",
       dataHoraAbertura: minusHoursISO(now, 0.6),
       dataHoraInicio: minusHoursISO(now, 0.5),
@@ -249,9 +209,9 @@ export function createInitialSeedState(now = new Date()): WmsStoreState {
       tipoOperacao: "ENTRADA",
       motoristaNome: "Valdir José Martins",
       placaVeiculo: "KLM9C44",
-      conferentePrincipalId: "usr-conf-03",
-      conferentePrincipalNome: "Tiago Souza Santos",
-      conferentePrincipalCodigo: "CONF-4812",
+      conferentePrincipalId: "usr-conf-01",
+      conferentePrincipalNome: "Marcos Antônio Silva",
+      conferentePrincipalCodigo: "CONF-4829",
       auxiliares: [],
       status: "FINALIZADA",
       dataHoraAbertura: minusDaysISO(now, 9),
@@ -395,7 +355,7 @@ export function createInitialSeedState(now = new Date()): WmsStoreState {
       sessaoEntradaId: "ses-ent-hist-02",
       motoristaEntrada: "Valdir José Martins",
       placaEntrada: "KLM9C44",
-      conferenteEntradaResumo: "Tiago Souza Santos (CONF-4812)",
+      conferenteEntradaResumo: "Marcos Antônio Silva (CONF-4829)",
       quantidadeVolumesEsperada: 3,
       quantidadeVolumesConferidaEntrada: 3,
       quantidadeVolumesConferidaSaida: 0,
@@ -426,7 +386,7 @@ export function createInitialSeedState(now = new Date()): WmsStoreState {
       sessaoEntradaId: "ses-ent-hist-02",
       motoristaEntrada: "Valdir José Martins",
       placaEntrada: "KLM9C44",
-      conferenteEntradaResumo: "Tiago Souza Santos (CONF-4812)",
+      conferenteEntradaResumo: "Marcos Antônio Silva (CONF-4829)",
       quantidadeVolumesEsperada: 2,
       quantidadeVolumesConferidaEntrada: 2,
       quantidadeVolumesConferidaSaida: 0,
@@ -490,7 +450,7 @@ export function createInitialSeedState(now = new Date()): WmsStoreState {
       sessaoEntradaId: "ses-ent-hist-02",
       motoristaEntrada: "Valdir José Martins",
       placaEntrada: "KLM9C44",
-      conferenteEntradaResumo: "Juliano Rocha Pereira (CONF-4831)",
+      conferenteEntradaResumo: "Marcos Antônio Silva (CONF-4829)",
       quantidadeVolumesEsperada: 2,
       quantidadeVolumesConferidaEntrada: 2,
       quantidadeVolumesConferidaSaida: 0,
@@ -554,7 +514,7 @@ export function createInitialSeedState(now = new Date()): WmsStoreState {
       sessaoEntradaId: "ses-ent-hist-02",
       motoristaEntrada: "Valdir José Martins",
       placaEntrada: "KLM9C44",
-      conferenteEntradaResumo: "Juliano Rocha Pereira (CONF-4831)",
+      conferenteEntradaResumo: "Marcos Antônio Silva (CONF-4829)",
       quantidadeVolumesEsperada: 3,
       quantidadeVolumesConferidaEntrada: 3,
       quantidadeVolumesConferidaSaida: 0,
@@ -583,13 +543,8 @@ export function createInitialSeedState(now = new Date()): WmsStoreState {
         !(nf.id === "nf-rec-div-01" && i === 5);
       const scannedIn = isLiveScanned || isEntradaDone;
 
-      const confId =
-        nf.conferenteEntradaResumo?.includes("CONF-4812")
-          ? "usr-conf-03"
-          : nf.conferenteEntradaResumo?.includes("CONF-4831")
-          ? "usr-conf-02"
-          : "usr-conf-01";
-      const confUser = usuarios.find((u) => u.id === confId) ?? usuarios[2];
+      const confUser =
+        usuarios.find((u) => u.id === "usr-conf-01") ?? usuarios[usuarios.length - 1];
 
       const volId = `vol-${nf.id}-${seq}`;
       volumes.push({
@@ -649,7 +604,7 @@ export function createInitialSeedState(now = new Date()): WmsStoreState {
       quantidadeVolumes: 6,
       motoristaEntrada: "Valdir José Martins",
       placaEntrada: "KLM9C44",
-      conferenteEntradaSnapshot: "Tiago Souza Santos (CONF-4812)",
+      conferenteEntradaSnapshot: "Marcos Antônio Silva (CONF-4829)",
       dataEntrada: minusDaysISO(now, 14),
       localizacaoArmazem: "Rua A - Box 01",
       dataArmazenamento: minusDaysISO(now, 13),
@@ -689,8 +644,8 @@ export function createInitialSeedState(now = new Date()): WmsStoreState {
       dataLimiteEntrega: addDaysISO(now, 1),
       motoristaSaida: "Eduardo Paes Ribeiro",
       placaSaida: "DSE8H20",
-      conferenteSaidaId: "usr-conf-02",
-      conferenteSaidaSnapshot: "Juliano Rocha Pereira (CONF-4831)",
+      conferenteSaidaId: "usr-conf-01",
+      conferenteSaidaSnapshot: "Marcos Antônio Silva (CONF-4829)",
       autorizadoPorSnapshot: "Fernanda Oliveira Lima (ADM-0002)",
       dataSaida: minusDaysISO(now, 4),
     },
@@ -715,7 +670,7 @@ export function createInitialSeedState(now = new Date()): WmsStoreState {
       quantidadeVolumes: 8,
       motoristaEntrada: "Roberto Almeida Ferreira",
       placaEntrada: "FGH4J82",
-      conferenteEntradaSnapshot: "Juliano Rocha Pereira (CONF-4831)",
+      conferenteEntradaSnapshot: "Marcos Antônio Silva (CONF-4829)",
       dataEntrada: minusDaysISO(now, 5),
       localizacaoArmazem: "Rua C - Box 02",
       dataArmazenamento: minusDaysISO(now, 4),
@@ -748,17 +703,16 @@ export function createInitialSeedState(now = new Date()): WmsStoreState {
     {
       id: "aud-002",
       categoria: "USUARIOS",
-      acao: "CONTA_INATIVADA",
+      acao: "CONTA_CRIADA",
       tabelaAfetada: "usuarios",
-      registroId: "usr-conf-03",
+      registroId: "usr-gest-02",
       atorId: "usr-adm-01",
-      atorNome: "Carlos Eduardo Mendes",
+      atorNome: "Administrador Master — DS Transportes",
       atorCodigo: "ADM-0001",
       atorPerfil: "ADMIN",
       detalhes:
-        "Exclusão lógica aplicada a Tiago Souza Santos (CONF-4812). Histórico de conferências anteriores mantido íntegro.",
-      dadosAnteriores: { ativo: true },
-      dadosNovos: { ativo: false },
+        "Conta de gestão criada pelo ADM Master para Fernanda Oliveira Lima (ADM-0002).",
+      dadosNovos: { codigoPessoal: "ADM-0002", perfil: "AUTORIZADO_GESTAO", ativo: true },
       criadoEm: minusDaysISO(now, 7),
     },
     {
@@ -798,9 +752,9 @@ export function createInitialSeedState(now = new Date()): WmsStoreState {
       acao: "TENTATIVA_BIP_DUPLICADO",
       tabelaAfetada: "bipagens",
       registroId: "nf-live-01",
-      atorId: "usr-conf-02",
-      atorNome: "Juliano Rocha Pereira",
-      atorCodigo: "CONF-4831",
+      atorId: "usr-conf-01",
+      atorNome: "Marcos Antônio Silva",
+      atorCodigo: "CONF-4829",
       atorPerfil: "CONFERENTE",
       detalhes:
         "Bipagem duplicada bloqueada pelo controle atômico: volume DS-512840-01 da NF 000512840 já bipado na ENTRADA por CONF-4829.",

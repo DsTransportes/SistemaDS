@@ -85,7 +85,9 @@ export async function authenticateUser(
   | { ok: false; message: string; nextState: WmsStoreState }
 > {
   const normalized = email.trim().toLowerCase();
-  const user = state.usuarios.find((u) => u.email.toLowerCase() === normalized);
+  const user = state.usuarios.find(
+    (u) => !u.excluido && u.email.toLowerCase() === normalized
+  );
 
   if (!user) {
     return {
@@ -232,7 +234,7 @@ export function createEntrySession(
   const driverClean = normalizeDriverNamePostel(params.motoristaNome);
 
   const auxiliares: AuxiliarSessao[] = params.auxiliaresIds
-    .map((id) => state.usuarios.find((u) => u.id === id && u.ativo))
+    .map((id) => state.usuarios.find((u) => u.id === id && u.ativo && !u.excluido))
     .filter((u): u is Usuario => Boolean(u && u.id !== actor.id))
     .map((u) => ({
       usuarioId: u.id,
@@ -368,7 +370,7 @@ export function createOutboundSession(
   const driverClean = normalizeDriverNamePostel(params.motoristaNome);
 
   const auxiliares: AuxiliarSessao[] = params.auxiliaresIds
-    .map((id) => state.usuarios.find((u) => u.id === id && u.ativo))
+    .map((id) => state.usuarios.find((u) => u.id === id && u.ativo && !u.excluido))
     .filter((u): u is Usuario => Boolean(u && u.id !== actor.id))
     .map((u) => ({
       usuarioId: u.id,
@@ -434,8 +436,9 @@ export async function addAuxiliaryToSession(
   const clean = identificador.trim();
   const target = state.usuarios.find(
     (u) =>
-      u.codigoPessoal.toUpperCase() === clean.toUpperCase() ||
-      u.email.toLowerCase() === clean.toLowerCase()
+      !u.excluido &&
+      (u.codigoPessoal.toUpperCase() === clean.toUpperCase() ||
+        u.email.toLowerCase() === clean.toLowerCase())
   );
 
   if (!target) {
