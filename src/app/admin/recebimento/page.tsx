@@ -55,6 +55,7 @@ export default function RecebimentoAdminPage() {
   return (
     <AppShell
       requiredArea="ADMIN"
+      requiredPermission="recebimentoPrazos"
       title="Recebimento Administrativo & Armazenagem"
       subtitle="Confirmação física das NFs no escritório, cadastro de Rua/Box e Prazo de Entrega"
     >

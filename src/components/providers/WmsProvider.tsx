@@ -14,6 +14,10 @@ import {
   createInitialSeedState,
   DEMO_DEFAULT_PASSWORD_HINT,
 } from "@/lib/mock/seed-data";
+import {
+  hasPermission,
+  isMasterAdminUser,
+} from "@/lib/security/permissions";
 import { createWmsBrowserClient } from "@/lib/supabase/client";
 import {
   addAuxiliaryToSession,
@@ -24,7 +28,6 @@ import {
   createOutboundSession,
   createPendingNFVolumesForUnknownBarcode,
   finalizeEntrySession,
-  isAdminRole,
   processAtomicScan,
   retrySefazLookupForPendingNf,
 } from "@/lib/wms-engine";
@@ -39,6 +42,7 @@ import type {
   NFeParsedData,
   NotaFiscal,
   PerfilUsuario,
+  PermissoesUsuario,
   ScanResult,
   Usuario,
   WmsStoreState,
@@ -153,11 +157,13 @@ interface WmsContextValue {
     email: string;
     perfil: PerfilUsuario;
     senhaInicial: string;
+    permissoes?: Partial<PermissoesUsuario>;
   }) => Promise<{ ok: boolean; message?: string; codigoPessoal?: string }>;
   updateUser: (params: {
     userId: string;
     nome: string;
     perfil: PerfilUsuario;
+    permissoes?: Partial<PermissoesUsuario>;
   }) => Promise<{ ok: boolean; message?: string }>;
   resetUserPassword: (
     userId: string,
@@ -430,7 +436,11 @@ export function WmsProvider({ children }: { children: React.ReactNode }) {
   }, [dataMode, currentUserId, currentUser, ready]);
 
   const effectiveShowLoginAlertsModal = Boolean(
-    currentUser && isAdminRole(currentUser.perfil) && showLoginAlertsModal
+    currentUser &&
+      (isMasterAdminUser(currentUser) ||
+        hasPermission(currentUser, "recebimentoPrazos") ||
+        hasPermission(currentUser, "estoqueAutorizarEnvio")) &&
+      showLoginAlertsModal
   );
 
   const bootstrapFirstAdmin = useCallback(
@@ -488,7 +498,11 @@ export function WmsProvider({ children }: { children: React.ReactNode }) {
         setSupabaseUser(jsonState.currentUser);
         if (jsonState.state) setState(jsonState.state);
         setNeedsBootstrap(false);
-        if (isAdminRole(jsonState.currentUser.perfil)) {
+        if (
+          isMasterAdminUser(jsonState.currentUser) ||
+          hasPermission(jsonState.currentUser, "recebimentoPrazos") ||
+          hasPermission(jsonState.currentUser, "estoqueAutorizarEnvio")
+        ) {
           setShowLoginAlertsModal(true);
         }
         return { ok: true as const, user: jsonState.currentUser };
@@ -501,7 +515,11 @@ export function WmsProvider({ children }: { children: React.ReactNode }) {
       }
       sessionStorage.setItem(SESSION_USER_KEY, res.user.id);
       setCurrentUserId(res.user.id);
-      if (isAdminRole(res.user.perfil)) {
+      if (
+        isMasterAdminUser(res.user) ||
+        hasPermission(res.user, "recebimentoPrazos") ||
+        hasPermission(res.user, "estoqueAutorizarEnvio")
+      ) {
         setShowLoginAlertsModal(true);
       }
       return { ok: true as const, user: res.user };
@@ -917,6 +935,7 @@ export function WmsProvider({ children }: { children: React.ReactNode }) {
       email: string;
       perfil: PerfilUsuario;
       senhaInicial: string;
+      permissoes?: Partial<PermissoesUsuario>;
     }) => {
       if (!currentUser) return { ok: false, message: "Não autenticado." };
 
@@ -941,7 +960,12 @@ export function WmsProvider({ children }: { children: React.ReactNode }) {
   );
 
   const updateUser = useCallback(
-    async (params: { userId: string; nome: string; perfil: PerfilUsuario }) => {
+    async (params: {
+      userId: string;
+      nome: string;
+      perfil: PerfilUsuario;
+      permissoes?: Partial<PermissoesUsuario>;
+    }) => {
       if (!currentUser) return { ok: false, message: "Não autenticado." };
 
       if (dataMode === "supabase") {

@@ -1,6 +1,19 @@
 import { hashPasswordSecure } from "@/lib/security/crypto";
-import { appendAuditLog, generateUniquePersonalCode, isAdminRole } from "@/lib/wms-engine";
-import type { PerfilUsuario, Usuario, WmsStoreState } from "@/types/wms";
+import {
+  canCreateAnyUsers,
+  canManageUserTarget,
+  getMasterAdminEmail,
+  isMasterAdminEmail,
+  isMasterAdminUser,
+  sanitizePermissionsForActor,
+} from "@/lib/security/permissions";
+import { appendAuditLog, generateUniquePersonalCode } from "@/lib/wms-engine";
+import type {
+  PerfilUsuario,
+  PermissoesUsuario,
+  Usuario,
+  WmsStoreState,
+} from "@/types/wms";
 
 export async function createManagedUser(
   state: WmsStoreState,
@@ -10,13 +23,25 @@ export async function createManagedUser(
     email: string;
     perfil: PerfilUsuario;
     senhaInicial: string;
+    permissoes?: Partial<PermissoesUsuario>;
   }
 ): Promise<
   | { ok: true; created: Usuario; nextState: WmsStoreState }
   | { ok: false; message: string }
 > {
-  if (!actor.ativo || !isAdminRole(actor.perfil)) {
-    return { ok: false, message: "Apenas ADMIN / Gestão pode criar contas." };
+  if (!canCreateAnyUsers(actor)) {
+    return {
+      ok: false,
+      message: `Somente ${getMasterAdminEmail()} (ou gerente autorizado por ele) pode criar novos acessos.`,
+    };
+  }
+
+  const actorIsMaster = isMasterAdminUser(actor);
+  if (!actorIsMaster && params.perfil !== "CONFERENTE") {
+    return {
+      ok: false,
+      message: `Somente ${getMasterAdminEmail()} pode criar perfis administrativos ou de gerente.`,
+    };
   }
 
   const emailNorm = params.email.trim().toLowerCase();
@@ -24,15 +49,25 @@ export async function createManagedUser(
     return { ok: false, message: "Já existe um usuário cadastrado com este e-mail." };
   }
 
+  const isTargetMaster = isMasterAdminEmail(emailNorm);
+  const targetPerfil: PerfilUsuario = isTargetMaster ? "ADMIN" : params.perfil;
+  const permissoes = sanitizePermissionsForActor(
+    actor,
+    targetPerfil,
+    params.permissoes
+  );
+
   const now = new Date().toISOString();
-  const codigoPessoal = generateUniquePersonalCode(params.perfil, state.usuarios);
+  const codigoPessoal = generateUniquePersonalCode(targetPerfil, state.usuarios);
   const passwordHash = await hashPasswordSecure(params.senhaInicial);
 
   const created: Usuario = {
     id: `usr-${Date.now().toString(36)}`,
     nome: params.nome.trim(),
     email: emailNorm,
-    perfil: params.perfil,
+    perfil: targetPerfil,
+    isMasterAdmin: isTargetMaster,
+    permissoes,
     codigoPessoal,
     ativo: true,
     passwordHash,
@@ -65,6 +100,7 @@ export async function createManagedUser(
           email: created.email,
           perfil: created.perfil,
           codigoPessoal: created.codigoPessoal,
+          permissoes: created.permissoes,
           ativo: true,
         },
       }),
@@ -79,18 +115,47 @@ export function updateManagedUser(
     userId: string;
     nome: string;
     perfil: PerfilUsuario;
+    permissoes?: Partial<PermissoesUsuario>;
   }
 ): { ok: true; nextState: WmsStoreState } | { ok: false; message: string } {
-  if (!actor.ativo || !isAdminRole(actor.perfil)) {
-    return { ok: false, message: "Ação restrita ao perfil ADMIN / Gestão." };
-  }
-
   const target = state.usuarios.find((u) => u.id === params.userId);
   if (!target) return { ok: false, message: "Usuário não encontrado." };
 
+  if (!canManageUserTarget(actor, target)) {
+    return {
+      ok: false,
+      message: `Sem permissão para alterar ${target.nome}. Somente ${getMasterAdminEmail()} gerencia perfis ADM/Gerentes.`,
+    };
+  }
+
+  const actorIsMaster = isMasterAdminUser(actor);
+  if (!actorIsMaster && params.perfil !== "CONFERENTE") {
+    return {
+      ok: false,
+      message: `Somente ${getMasterAdminEmail()} pode alterar o perfil para Gerente ou ADM.`,
+    };
+  }
+
+  const finalPerfil: PerfilUsuario = target.isMasterAdmin
+    ? "ADMIN"
+    : params.perfil;
+  const finalPerms = sanitizePermissionsForActor(
+    actor,
+    finalPerfil,
+    params.permissoes ?? target.permissoes
+  );
+
   const now = new Date().toISOString();
-  const prev = { nome: target.nome, perfil: target.perfil };
-  const next = { nome: params.nome.trim(), perfil: params.perfil };
+  const prev = {
+    nome: target.nome,
+    perfil: target.perfil,
+    permissoes: target.permissoes,
+  };
+  const next = {
+    nome: params.nome.trim(),
+    perfil: finalPerfil,
+    permissoes: finalPerms,
+  };
 
   return {
     ok: true,
@@ -98,7 +163,13 @@ export function updateManagedUser(
       ...state,
       usuarios: state.usuarios.map((u) =>
         u.id === target.id
-          ? { ...u, nome: next.nome, perfil: next.perfil, atualizadoEm: now }
+          ? {
+              ...u,
+              nome: next.nome,
+              perfil: next.perfil,
+              permissoes: next.permissoes,
+              atualizadoEm: now,
+            }
           : u
       ),
       auditoriaLogs: appendAuditLog(state, {
@@ -110,7 +181,7 @@ export function updateManagedUser(
         atorNome: actor.nome,
         atorCodigo: actor.codigoPessoal,
         atorPerfil: actor.perfil,
-        detalhes: `Cadastro atualizado para ${next.nome} (${target.codigoPessoal}).`,
+        detalhes: `Cadastro/permissões atualizados para ${next.nome} (${target.codigoPessoal}).`,
         dadosAnteriores: prev,
         dadosNovos: next,
       }),
@@ -123,15 +194,18 @@ export async function resetManagedUserPassword(
   actor: Usuario,
   params: { userId: string; novaSenha: string }
 ): Promise<{ ok: true; nextState: WmsStoreState } | { ok: false; message: string }> {
-  if (!actor.ativo || !isAdminRole(actor.perfil)) {
-    return { ok: false, message: "Apenas ADMIN / Gestão pode redefinir senhas." };
+  const target = state.usuarios.find((u) => u.id === params.userId);
+  if (!target) return { ok: false, message: "Usuário não encontrado." };
+
+  if (!canManageUserTarget(actor, target)) {
+    return {
+      ok: false,
+      message: `Sem permissão para redefinir a senha de ${target.nome}.`,
+    };
   }
   if (params.novaSenha.length < 6) {
     return { ok: false, message: "Nova senha deve ter ao menos 6 caracteres." };
   }
-
-  const target = state.usuarios.find((u) => u.id === params.userId);
-  if (!target) return { ok: false, message: "Usuário não encontrado." };
 
   const passwordHash = await hashPasswordSecure(params.novaSenha);
   const now = new Date().toISOString();
@@ -163,15 +237,26 @@ export function toggleUserActiveSoftDelete(
   actor: Usuario,
   targetUserId: string
 ): { ok: true; ativo: boolean; nextState: WmsStoreState } | { ok: false; message: string } {
-  if (!actor.ativo || !isAdminRole(actor.perfil)) {
-    return { ok: false, message: "Apenas ADMIN / Gestão pode ativar ou inativar acessos." };
-  }
   if (actor.id === targetUserId) {
     return { ok: false, message: "Você não pode inativar seu próprio usuário conectado." };
   }
 
   const target = state.usuarios.find((u) => u.id === targetUserId);
   if (!target) return { ok: false, message: "Usuário não encontrado." };
+
+  if (target.isMasterAdmin || isMasterAdminEmail(target.email)) {
+    return {
+      ok: false,
+      message: `O administrador master ${getMasterAdminEmail()} nunca pode ser inativado.`,
+    };
+  }
+
+  if (!canManageUserTarget(actor, target)) {
+    return {
+      ok: false,
+      message: `Sem permissão para ativar ou inativar ${target.nome}.`,
+    };
+  }
 
   const nextAtivo = !target.ativo;
   const now = new Date().toISOString();
@@ -203,7 +288,7 @@ export function toggleUserActiveSoftDelete(
         atorPerfil: actor.perfil,
         detalhes: nextAtivo
           ? `Acesso reativado para ${target.nome} (${target.codigoPessoal}).`
-          : `Exclusão lógica aplicada a ${target.nome} (${target.codigoPessoal}). Login bloqueado; histórico de bipagens preservado.`,
+          : `Acesso inativado imediatamente (Soft Delete) para ${target.nome} (${target.codigoPessoal}).`,
         dadosAnteriores: { ativo: target.ativo },
         dadosNovos: { ativo: nextAtivo },
       }),

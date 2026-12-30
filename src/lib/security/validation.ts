@@ -60,6 +60,19 @@ export const prazoUpdateSchema = z.object({
   motivoAlteracao: z.string().trim().max(240).optional(),
 });
 
+export const permissoesUsuarioSchema = z
+  .object({
+    conferenciaEntrada: z.boolean().optional(),
+    conferenciaSaida: z.boolean().optional(),
+    monitoramentoAoVivo: z.boolean().optional(),
+    recebimentoPrazos: z.boolean().optional(),
+    estoqueAutorizarEnvio: z.boolean().optional(),
+    enviadosExportar: z.boolean().optional(),
+    auditoriaVer: z.boolean().optional(),
+    criarAcessosConferente: z.boolean().optional(),
+  })
+  .optional();
+
 export const createUserSchema = z.object({
   nome: z
     .string()
@@ -71,4 +84,5 @@ export const createUserSchema = z.object({
     .pipe(z.string().email("E-mail inválido.")),
   perfil: z.enum(["ADMIN", "AUTORIZADO_GESTAO", "CONFERENTE"]),
   senhaInicial: z.string().min(6, "Senha inicial deve ter ao menos 6 caracteres."),
+  permissoes: permissoesUsuarioSchema,
 });

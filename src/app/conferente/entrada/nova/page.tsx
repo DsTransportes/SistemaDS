@@ -295,6 +295,7 @@ export default function NovaEntradaPage() {
   return (
     <AppShell
       requiredArea="CONFERENTE"
+      requiredPermission="conferenciaEntrada"
       title="Abertura de Conferência (Entrada)"
       subtitle="Digitação mínima: informe motorista e placa; leia as NFs pela câmera"
     >

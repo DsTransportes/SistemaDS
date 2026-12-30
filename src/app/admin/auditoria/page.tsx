@@ -41,6 +41,7 @@ export default function LogsAuditoriaPage() {
   return (
     <AppShell
       requiredArea="ADMIN"
+      requiredPermission="auditoriaVer"
       title="Logs Imutáveis de Auditoria"
       subtitle="Registro append-only de contas, prazos de entrega, acessos e tentativas de bip inválido/duplicado"
     >

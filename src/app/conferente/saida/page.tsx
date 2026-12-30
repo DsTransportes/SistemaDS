@@ -122,6 +122,7 @@ export default function ConferenciaSaidaIndexPage() {
   return (
     <AppShell
       requiredArea="CONFERENTE"
+      requiredPermission="conferenciaSaida"
       title="Conferência de Saída / Despacho"
       subtitle="Selecione cargas autorizadas pelo escritório e informe motorista e placa de saída"
     >

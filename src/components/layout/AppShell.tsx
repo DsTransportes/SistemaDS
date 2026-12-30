@@ -30,11 +30,19 @@ import { SwipeBackHandler } from "@/components/ux/SwipeBackHandler";
 import { TactileButton, triggerHapticTap } from "@/components/ux/TactileButton";
 import { SkeletonCard } from "@/components/ux/LaborIllusionProgress";
 import { computePrazoInfo } from "@/lib/nfe-parser";
-import { isAdminRole } from "@/lib/wms-engine";
+import {
+  getDefaultLandingRoute,
+  hasAnyAdminPermission,
+  hasAnyWarehousePermission,
+  hasPermission,
+  isMasterAdminUser,
+} from "@/lib/security/permissions";
+import type { PermissaoKey } from "@/types/wms";
 
 interface AppShellProps {
   children: React.ReactNode;
   requiredArea: "ADMIN" | "CONFERENTE";
+  requiredPermission?: PermissaoKey;
   title: string;
   subtitle?: string;
 }
@@ -42,6 +50,7 @@ interface AppShellProps {
 export function AppShell({
   children,
   requiredArea,
+  requiredPermission,
   title,
   subtitle,
 }: AppShellProps) {
@@ -57,7 +66,17 @@ export function AppShell({
   } = useWms();
   const [mobileMenuOpen, setMobileMenuOpen] = React.useState(false);
 
-  const userIsAdmin = isAdminRole(currentUser?.perfil);
+  const isMaster = isMasterAdminUser(currentUser);
+  const userHasAdminAccess = hasAnyAdminPermission(currentUser);
+  const userHasWarehouseAccess = hasAnyWarehousePermission(currentUser);
+  const hasRequiredPermission = requiredPermission
+    ? hasPermission(currentUser, requiredPermission)
+    : true;
+  const areaAuthorized =
+    requiredArea === "ADMIN" ? userHasAdminAccess : userHasWarehouseAccess;
+  const isAuthorized = Boolean(
+    currentUser && areaAuthorized && hasRequiredPermission
+  );
 
   useEffect(() => {
     if (!ready) return;
@@ -65,19 +84,33 @@ export function AppShell({
       router.replace("/login");
       return;
     }
-    if (requiredArea === "ADMIN" && !userIsAdmin) {
-      router.replace("/conferente");
+    if (!areaAuthorized || !hasRequiredPermission) {
+      const fallback = getDefaultLandingRoute(currentUser);
+      if (fallback !== pathname) {
+        router.replace(fallback);
+      } else {
+        router.replace("/login");
+      }
     }
-  }, [ready, currentUser, requiredArea, userIsAdmin, router]);
+  }, [
+    ready,
+    currentUser,
+    areaAuthorized,
+    hasRequiredPermission,
+    pathname,
+    router,
+  ]);
 
-  if (!ready || !currentUser || (requiredArea === "ADMIN" && !userIsAdmin)) {
+  if (!ready || !isAuthorized || !currentUser) {
     return (
       <div className="min-h-screen bg-[#0B1C26] p-6 flex flex-col items-center justify-center gap-6">
         <BrandLogo size="lg" />
         <div className="w-full max-w-md space-y-3">
           <SkeletonCard lines={2} />
           <p className="text-center text-xs font-medium text-[#E6F4FD]">
-            Validando credenciais e barreiras de segurança...
+            {ready && currentUser && (!areaAuthorized || !hasRequiredPermission)
+              ? "Acesso restrito às permissões concedidas pelo ADM Master. Redirecionando..."
+              : "Validando credenciais e barreiras de segurança..."}
           </p>
         </div>
       </div>
@@ -101,12 +134,21 @@ export function AppShell({
     return p.cor === "VERMELHO" || p.cor === "AMARELO" || p.cor === "SEM_PRAZO";
   }).length;
 
-  const adminNav = [
+  const adminNav: Array<{
+    href: string;
+    label: string;
+    shortLabel: string;
+    icon: typeof Activity;
+    perm: PermissaoKey;
+    badge?: number;
+    badgeTone?: string;
+  }> = [
     {
       href: "/admin/monitoramento",
       label: "Monitoramento ao Vivo",
       shortLabel: "Resumo",
       icon: Activity,
+      perm: "monitoramentoAoVivo",
       badge: activeSessionsCount || undefined,
       badgeTone: "bg-[#0095EB] text-white",
     },
@@ -115,12 +157,14 @@ export function AppShell({
       label: "Estoque & Rastreio",
       shortLabel: "Estoque",
       icon: Boxes,
+      perm: "estoqueAutorizarEnvio",
     },
     {
       href: "/admin/alertas",
       label: "Alertas de Prazo",
       shortLabel: "Alertas",
       icon: BellRing,
+      perm: "recebimentoPrazos",
       badge: urgentAlertsCount || undefined,
       badgeTone: "bg-[#EF4444] text-white",
     },
@@ -129,6 +173,7 @@ export function AppShell({
       label: "Recebimento & Prazos",
       shortLabel: "Receber",
       icon: ArchiveRestore,
+      perm: "recebimentoPrazos",
       badge: pendingReceivingCount || undefined,
       badgeTone: "bg-[#00B4D8] text-[#0B1C26]",
     },
@@ -137,20 +182,31 @@ export function AppShell({
       label: "Enviados & Exportar",
       shortLabel: "Enviados",
       icon: Send,
+      perm: "enviadosExportar",
     },
     {
       href: "/admin/usuarios",
-      label: "Conferentes & Acessos",
+      label: isMaster ? "Acessos & Permissões (ADM)" : "Cadastrar Conferentes",
       shortLabel: "Acessos",
       icon: Users,
+      perm: "criarAcessosConferente",
     },
     {
       href: "/admin/auditoria",
       label: "Logs de Auditoria",
       shortLabel: "Auditoria",
       icon: FileClock,
+      perm: "auditoriaVer",
     },
   ];
+
+  const visibleAdminNav = adminNav.filter((item) =>
+    hasPermission(currentUser, item.perm)
+  );
+  const firstAdminRoute = visibleAdminNav[0]?.href ?? "/admin/monitoramento";
+  const canViewAlertsHeader =
+    hasPermission(currentUser, "recebimentoPrazos") ||
+    hasPermission(currentUser, "estoqueAutorizarEnvio");
 
   // Layout Mobile-First PWA para o Galpão (CONFERENTE)
   if (requiredArea === "CONFERENTE") {
@@ -161,20 +217,30 @@ export function AppShell({
         label: "Início",
         icon: Home,
         active: pathname === "/conferente",
+        visible: true,
       },
       {
         href: "/conferente/entrada/nova",
         label: "Entrada",
         icon: PackagePlus,
         active: pathname.startsWith("/conferente/entrada"),
+        visible: hasPermission(currentUser, "conferenciaEntrada"),
       },
       {
         href: "/conferente/saida",
         label: "Saída",
         icon: PackageCheck,
         active: pathname.startsWith("/conferente/saida"),
+        visible: hasPermission(currentUser, "conferenciaSaida"),
       },
-    ];
+    ].filter((item) => item.visible);
+
+    const gridColsClass =
+      navItems.length === 1
+        ? "grid-cols-1"
+        : navItems.length === 2
+        ? "grid-cols-2"
+        : "grid-cols-3";
 
     return (
       <div className="flex min-h-screen flex-col bg-[#F4F7F9] pb-20">
@@ -208,9 +274,9 @@ export function AppShell({
             </div>
 
             <div className="flex items-center gap-2 shrink-0">
-              {userIsAdmin && (
+              {userHasAdminAccess && (
                 <Link
-                  href="/admin/monitoramento"
+                  href={firstAdminRoute}
                   className="rounded-xl border border-[#0095EB]/40 bg-[#132A38] px-2.5 py-1.5 text-xs font-semibold text-[#E6F4FD] hover:bg-[#0095EB] hover:text-white transition"
                 >
                   Painel ADM
@@ -249,7 +315,7 @@ export function AppShell({
 
         {/* Bottom Navigation com animação elástica ao toque */}
         <nav className="fixed inset-x-0 bottom-0 z-30 border-t border-[#E2E8F0] bg-white/95 backdrop-blur-md shadow-[0_-4px_16px_rgba(11,28,38,0.08)]">
-          <div className="mx-auto grid max-w-3xl grid-cols-3">
+          <div className={`mx-auto grid max-w-3xl ${gridColsClass}`}>
             {navItems.map((item) => {
               const Icon = item.icon;
               return (
@@ -295,7 +361,7 @@ export function AppShell({
         </div>
 
         <nav className="flex-1 space-y-1 p-3">
-          {adminNav.map((item) => {
+          {visibleAdminNav.map((item) => {
             const Icon = item.icon;
             const active = pathname === item.href;
             return (
@@ -326,24 +392,33 @@ export function AppShell({
             );
           })}
 
-          <div className="pt-4 mt-4 border-t border-white/10">
-            <Link
-              href="/conferente"
-              className="flex items-center gap-2.5 rounded-xl px-3.5 py-2.5 text-xs font-semibold text-[#E6F4FD] bg-[#132A38]/80 hover:bg-[#132A38] transition"
-            >
-              <Truck className="h-4 w-4 text-[#00B4D8]" />
-              <span>Alternar p/ Visão Galpão (PWA)</span>
-            </Link>
-          </div>
+          {userHasWarehouseAccess && (
+            <div className="pt-4 mt-4 border-t border-white/10">
+              <Link
+                href="/conferente"
+                className="flex items-center gap-2.5 rounded-xl px-3.5 py-2.5 text-xs font-semibold text-[#E6F4FD] bg-[#132A38]/80 hover:bg-[#132A38] transition"
+              >
+                <Truck className="h-4 w-4 text-[#00B4D8]" />
+                <span>Alternar p/ Visão Galpão (PWA)</span>
+              </Link>
+            </div>
+          )}
         </nav>
 
         <div className="border-t border-white/10 p-4 space-y-3">
           <div className="rounded-xl bg-[#132A38] p-3 text-xs border border-white/10">
-            <div className="flex items-center gap-1.5 font-semibold text-[#10B981]">
-              <ShieldCheck className="h-3.5 w-3.5" />
-              <span>
-                {dataMode === "supabase" ? "Supabase RLS Ativo" : "Protótipo Isolado"}
+            <div className="flex items-center justify-between gap-1.5 font-semibold text-[#10B981]">
+              <span className="flex items-center gap-1.5">
+                <ShieldCheck className="h-3.5 w-3.5" />
+                <span>
+                  {dataMode === "supabase" ? "Supabase RLS Ativo" : "Protótipo Isolado"}
+                </span>
               </span>
+              {isMaster && (
+                <span className="rounded bg-[#0095EB]/25 px-1.5 py-0.5 text-[10px] font-extrabold text-[#00B4D8]">
+                  ADM MASTER
+                </span>
+              )}
             </div>
             <p className="mt-1 font-semibold text-white truncate">
               {currentUser.nome}
@@ -399,22 +474,24 @@ export function AppShell({
               </div>
             </div>
 
-            <TactileButton
-              type="button"
-              onClick={() => setShowLoginAlertsModal(true)}
-              className="inline-flex items-center gap-1.5 rounded-xl border border-[#EF4444]/30 bg-[#FEE2E2] px-3 py-1.5 text-xs font-bold text-[#991B1B] hover:bg-[#FEE2E2]/80"
-            >
-              <AlertTriangle className="h-3.5 w-3.5 text-[#EF4444]" />
-              <span className="hidden sm:inline">Alertas</span>
-              <span className="rounded-full bg-[#EF4444] px-1.5 py-0.5 text-[10px] font-bold text-white">
-                {urgentAlertsCount}
-              </span>
-            </TactileButton>
+            {canViewAlertsHeader && (
+              <TactileButton
+                type="button"
+                onClick={() => setShowLoginAlertsModal(true)}
+                className="inline-flex items-center gap-1.5 rounded-xl border border-[#EF4444]/30 bg-[#FEE2E2] px-3 py-1.5 text-xs font-bold text-[#991B1B] hover:bg-[#FEE2E2]/80"
+              >
+                <AlertTriangle className="h-3.5 w-3.5 text-[#EF4444]" />
+                <span className="hidden sm:inline">Alertas</span>
+                <span className="rounded-full bg-[#EF4444] px-1.5 py-0.5 text-[10px] font-bold text-white">
+                  {urgentAlertsCount}
+                </span>
+              </TactileButton>
+            )}
           </div>
 
           {/* Barra horizontal deslizável entre abas ADM no mobile/tablet */}
           <div className="flex items-center gap-1 overflow-x-auto border-t border-[#E2E8F0] bg-[#F4F7F9] px-3 py-1.5 lg:hidden">
-            {adminNav.slice(0, 5).map((item) => {
+            {visibleAdminNav.slice(0, 6).map((item) => {
               const active = pathname === item.href;
               return (
                 <Link
@@ -438,7 +515,7 @@ export function AppShell({
         {mobileMenuOpen && (
           <div className="border-b border-white/10 bg-[#0B1C26] p-3 text-white lg:hidden">
             <div className="grid grid-cols-1 gap-1">
-              {adminNav.map((item) => {
+              {visibleAdminNav.map((item) => {
                 const Icon = item.icon;
                 const active = pathname === item.href;
                 return (
@@ -464,10 +541,21 @@ export function AppShell({
                   </Link>
                 );
               })}
+              {userHasWarehouseAccess && (
+                <Link
+                  href="/conferente"
+                  onClick={() => setMobileMenuOpen(false)}
+                  className="mt-1 flex items-center gap-2 rounded-xl bg-[#132A38] px-3 py-2 text-xs font-semibold text-[#E6F4FD]"
+                >
+                  <Truck className="h-4 w-4 text-[#00B4D8]" />
+                  <span>Alternar p/ Visão Galpão (PWA)</span>
+                </Link>
+              )}
               <button
                 type="button"
-                onClick={() => {
-                  logout();
+                onClick={async () => {
+                  setMobileMenuOpen(false);
+                  await logout();
                   router.push("/login");
                 }}
                 className="mt-2 flex items-center gap-2 rounded-xl bg-[#132A38] px-3 py-2 text-xs font-semibold text-[#EF4444]"
@@ -480,7 +568,7 @@ export function AppShell({
         )}
 
         <main className="flex-1 p-4 sm:p-6">
-          <SwipeBackHandler fallbackHref="/admin/monitoramento">
+          <SwipeBackHandler fallbackHref={firstAdminRoute}>
             {children}
           </SwipeBackHandler>
         </main>

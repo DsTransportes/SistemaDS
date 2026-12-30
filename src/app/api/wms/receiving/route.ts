@@ -1,12 +1,12 @@
 import { NextResponse } from "next/server";
 import { z } from "zod";
 import { resolveNfeFromProvider } from "@/lib/nfe/nf-data-provider";
+import { hasPermission } from "@/lib/security/permissions";
 import { prazoUpdateSchema } from "@/lib/security/validation";
 import {
   ensureSupabaseApiContext,
   writeServerAuditLog,
 } from "@/lib/supabase/api-helpers";
-import { isAdminRole } from "@/lib/wms-engine";
 
 const retryBodySchema = z.object({
   action: z.literal("retryLookup"),
@@ -35,6 +35,15 @@ export async function POST(request: Request) {
   // Ação 1: Reconsultar dados de NF marcada como Pendente de consulta
   const retryParsed = retryBodySchema.safeParse(body);
   if (retryParsed.success) {
+    if (
+      !hasPermission(ctx.currentUser, "recebimentoPrazos") &&
+      !hasPermission(ctx.currentUser, "conferenciaEntrada")
+    ) {
+      return NextResponse.json(
+        { ok: false, message: "Sem permissão para reconsultar NF-e." },
+        { status: 403 }
+      );
+    }
     const { data: nf, error: nfErr } = await ctx.supabase
       .from("notas_fiscais")
       .select("id, chave_acesso, numero_nf")
@@ -90,10 +99,13 @@ export async function POST(request: Request) {
     return NextResponse.json({ ok: true });
   }
 
-  // Ação 2: Recebimento Administrativo, Armazenamento e Prazo de Entrega (restrito a ADM)
-  if (!isAdminRole(ctx.currentUser.perfil)) {
+  // Ação 2: Recebimento Administrativo, Armazenamento e Prazo de Entrega (permissão granular)
+  if (!hasPermission(ctx.currentUser, "recebimentoPrazos")) {
     return NextResponse.json(
-      { ok: false, message: "Ação restrita ao perfil ADMIN / Gestão." },
+      {
+        ok: false,
+        message: "Sem permissão para Recebimento ADM, Armazenagem e Prazos.",
+      },
       { status: 403 }
     );
   }

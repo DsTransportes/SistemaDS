@@ -14,10 +14,12 @@ import { useWms } from "@/components/providers/WmsProvider";
 import { NfStatusBadge, PrazoBadge } from "@/components/ui/StatusBadge";
 import { TactileButton } from "@/components/ux/TactileButton";
 import { computePrazoInfo, formatDateBR } from "@/lib/nfe-parser";
+import { hasPermission } from "@/lib/security/permissions";
 import type { CorPrazo } from "@/types/wms";
 
 export default function AdminAlertasPage() {
-  const { state, saveAdminReceivingAndDeadline, authorizeDispatch } = useWms();
+  const { state, currentUser, saveAdminReceivingAndDeadline, authorizeDispatch } =
+    useWms();
   const [tab, setTab] = useState<"TODOS" | CorPrazo>("TODOS");
   const [editingId, setEditingId] = useState<string | null>(null);
   const [newDate, setNewDate] = useState("");
@@ -72,6 +74,7 @@ export default function AdminAlertasPage() {
   return (
     <AppShell
       requiredArea="ADMIN"
+      requiredPermission="recebimentoPrazos"
       title="Central de Alertas de Prazo"
       subtitle="Monitoramento por criticidade (Vermelho < 7d, Amarelo 7-15d, Neutro sem prazo)"
     >
@@ -201,23 +204,24 @@ export default function AdminAlertasPage() {
                         {isEditing ? "Cancelar" : "Editar Prazo"}
                       </button>
 
-                      {nf.status === "ARMAZENADA" && (
-                        <TactileButton
-                          type="button"
-                          onClick={async () => {
-                            const r = await authorizeDispatch([nf.id]);
-                            if (r.ok) {
-                              setFeedback(
-                                `NF ${nf.numeroNf} autorizada para envio pelos conferentes.`
-                              );
-                            }
-                          }}
-                          className="inline-flex items-center gap-1 rounded-xl bg-[#0095EB] px-3 py-1.5 text-xs font-bold text-white hover:bg-[#007AC2]"
-                        >
-                          <Send className="h-3.5 w-3.5" />
-                          <span>Autorizar Envio</span>
-                        </TactileButton>
-                      )}
+                      {nf.status === "ARMAZENADA" &&
+                        hasPermission(currentUser, "estoqueAutorizarEnvio") && (
+                          <TactileButton
+                            type="button"
+                            onClick={async () => {
+                              const r = await authorizeDispatch([nf.id]);
+                              if (r.ok) {
+                                setFeedback(
+                                  `NF ${nf.numeroNf} autorizada para envio pelos conferentes.`
+                                );
+                              }
+                            }}
+                            className="inline-flex items-center gap-1 rounded-xl bg-[#0095EB] px-3 py-1.5 text-xs font-bold text-white hover:bg-[#007AC2]"
+                          >
+                            <Send className="h-3.5 w-3.5" />
+                            <span>Autorizar Envio</span>
+                          </TactileButton>
+                        )}
                     </div>
                   </div>
 

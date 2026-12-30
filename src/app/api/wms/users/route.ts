@@ -1,18 +1,27 @@
 import { NextResponse } from "next/server";
 import { z } from "zod";
 import { normalizeDriverNamePostel } from "@/lib/postel";
+import {
+  canCreateAnyUsers,
+  canManageUserTarget,
+  getMasterAdminEmail,
+  isMasterAdminEmail,
+  isMasterAdminUser,
+  mapClientPermissionsToDb,
+  sanitizePermissionsForActor,
+} from "@/lib/security/permissions";
 import { checkRateLimit } from "@/lib/security/rate-limit";
-import { createUserSchema } from "@/lib/security/validation";
+import {
+  createUserSchema,
+  permissoesUsuarioSchema,
+} from "@/lib/security/validation";
 import {
   ensureSupabaseApiContext,
   writeServerAuditLog,
 } from "@/lib/supabase/api-helpers";
 import { mapUsuarioRow } from "@/lib/supabase/mappers";
-import {
-  createWmsAdminClient,
-  createWmsServerClient,
-  getAuthorizedAdminEmails,
-} from "@/lib/supabase/server";
+import { fetchScopedSupabaseContext } from "@/lib/supabase/queries";
+import { createWmsAdminClient } from "@/lib/supabase/server";
 
 const patchUserSchema = z.discriminatedUnion("action", [
   z.object({
@@ -23,6 +32,7 @@ const patchUserSchema = z.discriminatedUnion("action", [
       .transform((v) => normalizeDriverNamePostel(v))
       .pipe(z.string().min(2, "Nome obrigatório.").max(120)),
     perfil: z.enum(["ADMIN", "AUTORIZADO_GESTAO", "CONFERENTE"]),
+    permissoes: permissoesUsuarioSchema,
   }),
   z.object({
     action: z.literal("resetPassword"),
@@ -81,36 +91,45 @@ export async function POST(request: Request) {
     });
   }
 
-  const supabase = await createWmsServerClient();
-  const {
-    data: { user },
-  } = await supabase.auth.getUser();
-  if (!user) {
+  const ctx = await fetchScopedSupabaseContext();
+  if (!ctx.ok) {
     return NextResponse.json(
-      { ok: false, message: "Não autenticado." },
-      { status: 401 }
+      { ok: false, message: ctx.message },
+      { status: ctx.status }
     );
   }
 
-  const { data: actor } = await supabase
-    .from("usuarios")
-    .select("id, perfil, ativo, email")
-    .eq("auth_user_id", user.id)
-    .maybeSingle();
+  const actor = ctx.currentUser;
+  const masterEmail = getMasterAdminEmail();
 
-  const allowedEmails = getAuthorizedAdminEmails();
-  const isAuthorized =
-    Boolean(actor?.ativo) &&
-    (actor?.perfil === "ADMIN" ||
-      actor?.perfil === "AUTORIZADO_GESTAO" ||
-      allowedEmails.includes((actor?.email || "").toLowerCase()));
-
-  if (!isAuthorized) {
+  if (!canCreateAnyUsers(actor)) {
     return NextResponse.json(
-      { ok: false, message: "Acesso negado: perfil administrativo exigido." },
+      {
+        ok: false,
+        message: `Acesso negado: somente ${masterEmail} (ou gerente autorizado por ele) pode criar novos acessos.`,
+      },
       { status: 403 }
     );
   }
+
+  const actorIsMaster = isMasterAdminUser(actor);
+  if (!actorIsMaster && parsed.data.perfil !== "CONFERENTE") {
+    return NextResponse.json(
+      {
+        ok: false,
+        message: `Somente o administrador master (${masterEmail}) pode criar perfis de Gerente ou ADM.`,
+      },
+      { status: 403 }
+    );
+  }
+
+  const targetIsMaster = isMasterAdminEmail(parsed.data.email);
+  const targetPerfil = targetIsMaster ? "ADMIN" : parsed.data.perfil;
+  const permissoes = sanitizePermissionsForActor(
+    actor,
+    targetPerfil,
+    parsed.data.permissoes
+  );
 
   const adminClient = createWmsAdminClient();
   const { data: createdAuth, error: authError } =
@@ -118,7 +137,7 @@ export async function POST(request: Request) {
       email: parsed.data.email,
       password: parsed.data.senhaInicial,
       email_confirm: true,
-      app_metadata: { perfil: parsed.data.perfil },
+      app_metadata: { perfil: targetPerfil },
     });
 
   if (authError || !createdAuth.user) {
@@ -128,15 +147,16 @@ export async function POST(request: Request) {
     );
   }
 
-  // Usar supabase do admin logado para que trg_usuarios_audit grave o ator real (auth.uid)
-  const { data: createdWms, error: wmsError } = await supabase
+  const { data: createdWms, error: wmsError } = await ctx.supabase
     .from("usuarios")
     .insert({
       auth_user_id: createdAuth.user.id,
       nome: parsed.data.nome,
       email: parsed.data.email,
-      perfil: parsed.data.perfil,
-      criado_por: actor?.id,
+      perfil: targetPerfil,
+      is_master_admin: targetIsMaster,
+      permissoes: mapClientPermissionsToDb(permissoes),
+      criado_por: actor.id,
     })
     .select("*")
     .single();
@@ -160,7 +180,7 @@ export async function PATCH(request: Request) {
   const guard = await ensureSupabaseApiContext(request, {
     rateLimitKey: "wms-users-patch",
     rateLimitMax: 40,
-    requireAdmin: true,
+    requiredPermission: "criarAcessosConferente",
   });
   if (!guard.ok) return guard.response;
 
@@ -189,26 +209,61 @@ export async function PATCH(request: Request) {
 
   const { ctx, admin } = guard;
   const payload = parsed.data;
+  const masterEmail = getMasterAdminEmail();
 
-  const { data: target, error: targetErr } = await ctx.supabase
+  const { data: targetRow, error: targetErr } = await admin
     .from("usuarios")
-    .select("id, auth_user_id, nome, email, perfil, codigo_pessoal, ativo")
+    .select("*")
     .eq("id", payload.userId)
     .maybeSingle();
 
-  if (targetErr || !target) {
+  if (targetErr || !targetRow) {
     return NextResponse.json(
       { ok: false, message: "Usuário não encontrado." },
       { status: 404 }
     );
   }
 
+  const target = mapUsuarioRow(targetRow as Record<string, unknown>);
+  if (!canManageUserTarget(ctx.currentUser, target)) {
+    return NextResponse.json(
+      {
+        ok: false,
+        message: `Sem permissão: apenas ${masterEmail} gerencia contas administrativas/gerentes.`,
+      },
+      { status: 403 }
+    );
+  }
+
+  const actorIsMaster = isMasterAdminUser(ctx.currentUser);
+  const authUserId = targetRow.auth_user_id
+    ? String(targetRow.auth_user_id)
+    : null;
+
   if (payload.action === "update") {
+    if (!actorIsMaster && payload.perfil !== "CONFERENTE") {
+      return NextResponse.json(
+        {
+          ok: false,
+          message: `Somente ${masterEmail} pode atribuir perfil de Gerente ou ADM.`,
+        },
+        { status: 403 }
+      );
+    }
+
+    const finalPerfil = target.isMasterAdmin ? "ADMIN" : payload.perfil;
+    const finalPerms = sanitizePermissionsForActor(
+      ctx.currentUser,
+      finalPerfil,
+      payload.permissoes ?? target.permissoes
+    );
+
     const { error: updErr } = await ctx.supabase
       .from("usuarios")
       .update({
         nome: payload.nome,
-        perfil: payload.perfil,
+        perfil: finalPerfil,
+        permissoes: mapClientPermissionsToDb(finalPerms),
         atualizado_em: new Date().toISOString(),
       })
       .eq("id", payload.userId);
@@ -220,9 +275,9 @@ export async function PATCH(request: Request) {
       );
     }
 
-    if (target.auth_user_id) {
-      await admin.auth.admin.updateUserById(String(target.auth_user_id), {
-        app_metadata: { perfil: payload.perfil },
+    if (authUserId) {
+      await admin.auth.admin.updateUserById(authUserId, {
+        app_metadata: { perfil: finalPerfil },
       });
     }
 
@@ -230,7 +285,7 @@ export async function PATCH(request: Request) {
   }
 
   if (payload.action === "resetPassword") {
-    if (!target.auth_user_id) {
+    if (!authUserId) {
       return NextResponse.json(
         { ok: false, message: "Usuário sem vínculo Auth para redefinir senha." },
         { status: 400 }
@@ -238,7 +293,7 @@ export async function PATCH(request: Request) {
     }
 
     const { error: resetErr } = await admin.auth.admin.updateUserById(
-      String(target.auth_user_id),
+      authUserId,
       { password: payload.novaSenha }
     );
 
@@ -253,8 +308,8 @@ export async function PATCH(request: Request) {
       categoria: "USUARIOS",
       acao: "SENHA_RESETADA",
       tabelaAfetada: "usuarios",
-      registroId: String(target.id),
-      detalhes: `Senha de acesso redefinida pelo escritório para ${target.nome} (${target.codigo_pessoal}).`,
+      registroId: target.id,
+      detalhes: `Senha de acesso redefinida por ${ctx.currentUser.nome} para ${target.nome} (${target.codigoPessoal}).`,
     });
 
     return NextResponse.json({ ok: true });
@@ -268,7 +323,17 @@ export async function PATCH(request: Request) {
     );
   }
 
-  const nextActive = !Boolean(target.ativo);
+  if (target.isMasterAdmin || isMasterAdminEmail(target.email)) {
+    return NextResponse.json(
+      {
+        ok: false,
+        message: `O administrador master (${masterEmail}) nunca pode ser inativado.`,
+      },
+      { status: 403 }
+    );
+  }
+
+  const nextActive = !target.ativo;
   const now = new Date().toISOString();
 
   const { error: toggleErr } = await ctx.supabase
@@ -288,8 +353,8 @@ export async function PATCH(request: Request) {
     );
   }
 
-  if (target.auth_user_id) {
-    await admin.auth.admin.updateUserById(String(target.auth_user_id), {
+  if (authUserId) {
+    await admin.auth.admin.updateUserById(authUserId, {
       ban_duration: nextActive ? "none" : "876000h",
     });
   }

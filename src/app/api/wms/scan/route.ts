@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { z } from "zod";
 import { checkRateLimit } from "@/lib/security/rate-limit";
+import { hasPermission } from "@/lib/security/permissions";
 import { bipagemSchema } from "@/lib/security/validation";
 import { fetchScopedSupabaseContext } from "@/lib/supabase/queries";
 import { createWmsAdminClient } from "@/lib/supabase/server";
@@ -65,6 +66,16 @@ export async function POST(request: Request) {
 
   // Caso especial: associar etiqueta desconhecida a uma NF "Pendente de consulta" na sessão aberta
   if (attachPendingNfId) {
+    if (!hasPermission(ctx.currentUser, "conferenciaEntrada")) {
+      return NextResponse.json(
+        {
+          ok: false,
+          code: "UNAUTHORIZED",
+          message: "Usuário sem permissão para Conferência de Entrada.",
+        },
+        { status: 403 }
+      );
+    }
     const { data: nfRow, error: nfErr } = await ctx.supabase
       .from("notas_fiscais")
       .select("id, numero_nf, origem_dados, quantidade_volumes_esperada")

@@ -16,6 +16,7 @@ export async function POST(request: Request) {
     rateLimitKey: "wms-authorize",
     rateLimitMax: 40,
     requireAdmin: true,
+    requiredPermission: "estoqueAutorizarEnvio",
   });
   if (!guard.ok) return guard.response;
 

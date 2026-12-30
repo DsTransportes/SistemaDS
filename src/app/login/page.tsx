@@ -21,7 +21,12 @@ import {
 } from "@/components/ux/LaborIllusionProgress";
 import { ShakeFeedback, TactileButton } from "@/components/ux/TactileButton";
 import { DEMO_DEFAULT_PASSWORD_HINT } from "@/lib/mock/seed-data";
-import { isAdminRole } from "@/lib/wms-engine";
+import {
+  getDefaultLandingRoute,
+  hasAnyAdminPermission,
+  isMasterAdminUser,
+  MASTER_ADMIN_EMAIL,
+} from "@/lib/security/permissions";
 
 const LOGIN_STEPS = [
   "Verificando credenciais criptografadas...",
@@ -45,7 +50,7 @@ export default function LoginPage() {
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [bootNome, setBootNome] = useState("");
-  const [bootEmail, setBootEmail] = useState("");
+  const [bootEmail, setBootEmail] = useState(MASTER_ADMIN_EMAIL);
   const [bootPass, setBootPass] = useState("");
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [errorKey, setErrorKey] = useState(0);
@@ -54,11 +59,7 @@ export default function LoginPage() {
 
   useEffect(() => {
     if (!ready || !currentUser) return;
-    if (isAdminRole(currentUser.perfil)) {
-      router.replace("/admin/monitoramento");
-    } else {
-      router.replace("/conferente");
-    }
+    router.replace(getDefaultLandingRoute(currentUser));
   }, [ready, currentUser, router]);
 
   const executeLogin = async (targetEmail: string, targetPass: string) => {
@@ -73,11 +74,7 @@ export default function LoginPage() {
         setErrorKey((k) => k + 1);
         return;
       }
-      if (isAdminRole(res.user.perfil)) {
-        router.push("/admin/monitoramento");
-      } else {
-        router.push("/conferente");
-      }
+      router.push(getDefaultLandingRoute(res.user));
     } finally {
       setSubmitting(false);
     }
@@ -211,14 +208,18 @@ export default function LoginPage() {
                     Configuração Inicial (Banco Vazio)
                   </p>
                   <p className="text-xs text-[#64748B]">
-                    Cadastre o primeiro Administrador Master da DS Transportes.
-                    Esta tela é bloqueada permanentemente após a criação.
+                    Cadastre o Administrador Master exclusivo da DS Transportes (
+                    <strong className="text-[#0B1C26]">
+                      {MASTER_ADMIN_EMAIL}
+                    </strong>
+                    ). Somente este e-mail cria novos acessos e define
+                    permissões.
                   </p>
                 </div>
 
                 <div>
                   <label className="block text-xs font-semibold text-[#0B1C26] mb-1">
-                    Nome do Administrador *
+                    Nome do Administrador Master *
                   </label>
                   <input
                     type="text"
@@ -232,14 +233,14 @@ export default function LoginPage() {
 
                 <div>
                   <label className="block text-xs font-semibold text-[#0B1C26] mb-1">
-                    E-mail Corporativo (ADM) *
+                    E-mail do ADM Master *
                   </label>
                   <input
                     type="email"
                     required
                     value={bootEmail}
                     onChange={(e) => setBootEmail(e.target.value)}
-                    placeholder="admin@dstransportes.com.br"
+                    placeholder={MASTER_ADMIN_EMAIL}
                     className="h-11 w-full rounded-xl border border-[#E2E8F0] bg-white px-3.5 text-sm text-[#0B1C26] outline-none focus:border-[#0095EB]"
                   />
                 </div>
@@ -375,12 +376,18 @@ export default function LoginPage() {
                       className={`shrink-0 rounded-md px-2 py-0.5 font-mono text-[10px] font-bold ${
                         !u.ativo
                           ? "bg-[#EF4444] text-white"
-                          : isAdminRole(u.perfil)
+                          : isMasterAdminUser(u)
+                          ? "bg-[#0095EB] text-white"
+                          : hasAnyAdminPermission(u)
                           ? "bg-[#0095EB]/25 text-[#E6F4FD]"
                           : "bg-[#00B4D8]/20 text-[#00B4D8]"
                       }`}
                     >
-                      {u.ativo ? `${u.perfil} • ${u.codigoPessoal}` : "INATIVO"}
+                      {!u.ativo
+                        ? "INATIVO"
+                        : isMasterAdminUser(u)
+                        ? `ADM MASTER • ${u.codigoPessoal}`
+                        : `${u.perfil} • ${u.codigoPessoal}`}
                     </span>
                   </TactileButton>
                 ))}

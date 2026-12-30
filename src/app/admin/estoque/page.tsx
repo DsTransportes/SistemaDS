@@ -22,6 +22,7 @@ import {
   formatPlate,
 } from "@/lib/nfe-parser";
 import { matchesPostelSearch } from "@/lib/postel";
+import { hasPermission } from "@/lib/security/permissions";
 import type { CorPrazo, StatusNF } from "@/types/wms";
 
 const AUTH_STEPS = [
@@ -31,7 +32,12 @@ const AUTH_STEPS = [
 ];
 
 export default function EstoqueRastreioPage() {
-  const { state, authorizeDispatch, saveAdminReceivingAndDeadline } = useWms();
+  const {
+    state,
+    currentUser,
+    authorizeDispatch,
+    saveAdminReceivingAndDeadline,
+  } = useWms();
 
   const [query, setQuery] = useState("");
   const [cityFilter, setCityFilter] = useState("TODAS");
@@ -134,6 +140,7 @@ export default function EstoqueRastreioPage() {
   return (
     <AppShell
       requiredArea="ADMIN"
+      requiredPermission="estoqueAutorizarEnvio"
       title="Estoque do Galpão & Rastreio Global"
       subtitle="Pesquisa tolerante (Lei de Postel): busca sem acentos, pontos, traços ou barras"
     >
@@ -292,23 +299,26 @@ export default function EstoqueRastreioPage() {
                         {nf.quantidadeVolumesConferidaEntrada}/
                         {nf.quantidadeVolumesEsperada} vols
                       </span>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setEditingDeadlineNfId(
-                            editingDeadlineNfId === nf.id ? null : nf.id
-                          );
-                          setDeadlineDraft(nf.dataLimiteEntrega ?? "");
-                          setDeadlineReason("");
-                        }}
-                        className="text-[11px] font-bold text-[#0095EB] underline hover:text-[#007AC2]"
-                      >
-                        Alterar Prazo / Box
-                      </button>
+                      {hasPermission(currentUser, "recebimentoPrazos") && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setEditingDeadlineNfId(
+                              editingDeadlineNfId === nf.id ? null : nf.id
+                            );
+                            setDeadlineDraft(nf.dataLimiteEntrega ?? "");
+                            setDeadlineReason("");
+                          }}
+                          className="text-[11px] font-bold text-[#0095EB] underline hover:text-[#007AC2]"
+                        >
+                          Alterar Prazo / Box
+                        </button>
+                      )}
                     </div>
                   </div>
 
-                  {editingDeadlineNfId === nf.id && (
+                  {editingDeadlineNfId === nf.id &&
+                    hasPermission(currentUser, "recebimentoPrazos") && (
                     <div className="ml-8 rounded-xl border border-[#E2E8F0] bg-[#F4F7F9] p-3 flex flex-wrap items-end gap-2">
                       <div>
                         <label className="block text-[10px] font-bold uppercase text-[#64748B] mb-1">

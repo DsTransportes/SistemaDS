@@ -1,3 +1,7 @@
+import {
+  isMasterAdminEmail,
+  mapDbPermissionsToClient,
+} from "@/lib/security/permissions";
 import type {
   AuditoriaLog,
   AuxiliarSessao,
@@ -11,11 +15,20 @@ import type {
 } from "@/types/wms";
 
 export function mapUsuarioRow(row: Record<string, unknown>): Usuario {
+  const email = String(row.email ?? "").trim().toLowerCase();
+  const isMasterAdmin =
+    Boolean(row.is_master_admin) || isMasterAdminEmail(email);
+  const perfil: PerfilUsuario = isMasterAdmin
+    ? "ADMIN"
+    : (row.perfil as PerfilUsuario);
+
   return {
     id: String(row.id),
     nome: String(row.nome ?? ""),
-    email: String(row.email ?? ""),
-    perfil: row.perfil as PerfilUsuario,
+    email,
+    perfil,
+    isMasterAdmin,
+    permissoes: mapDbPermissionsToClient(row.permissoes, perfil, isMasterAdmin),
     codigoPessoal: String(row.codigo_pessoal ?? ""),
     ativo: Boolean(row.ativo),
     passwordHash: "supabase_managed",

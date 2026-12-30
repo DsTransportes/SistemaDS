@@ -1,4 +1,10 @@
 import {
+  canCreateAnyUsers,
+  hasAnyAdminPermission,
+  hasPermission,
+  isMasterAdminUser,
+} from "@/lib/security/permissions";
+import {
   mapAuditoriaRow,
   mapBipagemRow,
   mapEnviadoRow,
@@ -8,7 +14,6 @@ import {
   mapVolumeRow,
 } from "@/lib/supabase/mappers";
 import { createWmsServerClient } from "@/lib/supabase/server";
-import { isAdminRole } from "@/lib/wms-engine";
 import type { NotaFiscal, Usuario, WmsStoreState } from "@/types/wms";
 
 export async function fetchScopedSupabaseContext() {
@@ -47,7 +52,12 @@ export async function fetchScopedSupabaseContext() {
     };
   }
 
-  const admin = isAdminRole(currentUser.perfil);
+  const canListUsers =
+    isMasterAdminUser(currentUser) ||
+    canCreateAnyUsers(currentUser) ||
+    hasAnyAdminPermission(currentUser);
+  const canViewSent = hasPermission(currentUser, "enviadosExportar");
+  const canViewAudit = hasPermission(currentUser, "auditoriaVer");
 
   const [
     usuariosRes,
@@ -59,7 +69,7 @@ export async function fetchScopedSupabaseContext() {
     envRes,
     audRes,
   ] = await Promise.all([
-    admin
+    canListUsers
       ? supabase
           .from("usuarios")
           .select("*")
@@ -90,14 +100,14 @@ export async function fetchScopedSupabaseContext() {
       .eq("estornado", false)
       .order("bipado_em", { ascending: false })
       .limit(300),
-    admin
+    canViewSent
       ? supabase
           .from("registros_enviados")
           .select("*")
           .order("data_saida", { ascending: false })
           .limit(300)
       : Promise.resolve({ data: [] }),
-    admin
+    canViewAudit
       ? supabase
           .from("auditoria_logs")
           .select("*")

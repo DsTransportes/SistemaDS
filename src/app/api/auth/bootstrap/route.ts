@@ -1,6 +1,12 @@
 import { NextResponse } from "next/server";
 import { z } from "zod";
 import { normalizeDriverNamePostel, sanitizeBarcodeOrKeyPostel } from "@/lib/postel";
+import {
+  FULL_MASTER_PERMISSIONS,
+  getMasterAdminEmail,
+  isMasterAdminEmail,
+  mapClientPermissionsToDb,
+} from "@/lib/security/permissions";
 import { checkRateLimit } from "@/lib/security/rate-limit";
 import {
   createWmsAdminClient,
@@ -100,6 +106,17 @@ export async function POST(request: Request) {
     );
   }
 
+  const masterEmail = getMasterAdminEmail();
+  if (!isMasterAdminEmail(parsed.data.email)) {
+    return NextResponse.json(
+      {
+        ok: false,
+        message: `Somente o e-mail master (${masterEmail}) pode inicializar a conta Administradora principal.`,
+      },
+      { status: 403 }
+    );
+  }
+
   const allowedAdmins = getAuthorizedAdminEmails();
   if (
     allowedAdmins.length > 0 &&
@@ -135,6 +152,8 @@ export async function POST(request: Request) {
     nome: parsed.data.nome,
     email: parsed.data.email,
     perfil: "ADMIN",
+    is_master_admin: true,
+    permissoes: mapClientPermissionsToDb(FULL_MASTER_PERMISSIONS),
     codigo_pessoal: "ADM-0001",
     ativo: true,
   });

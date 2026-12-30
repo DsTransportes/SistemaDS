@@ -1,4 +1,9 @@
 import { buildValidNfeKey } from "@/lib/nfe-parser";
+import {
+  FULL_MASTER_PERMISSIONS,
+  getDefaultPermissionsForPerfil,
+  MASTER_ADMIN_EMAIL,
+} from "@/lib/security/permissions";
 import type {
   AuditoriaLog,
   Bipagem,
@@ -34,9 +39,11 @@ export function createInitialSeedState(now = new Date()): WmsStoreState {
   const usuarios: Usuario[] = [
     {
       id: "usr-adm-01",
-      nome: "Carlos Eduardo Mendes",
-      email: "admin@dstransportes.com.br",
+      nome: "Administrador Master — DS Transportes",
+      email: MASTER_ADMIN_EMAIL,
       perfil: "ADMIN",
+      isMasterAdmin: true,
+      permissoes: { ...FULL_MASTER_PERMISSIONS },
       codigoPessoal: "ADM-0001",
       ativo: true,
       ultimoLoginEm: minusHoursISO(now, 2),
@@ -50,6 +57,8 @@ export function createInitialSeedState(now = new Date()): WmsStoreState {
       nome: "Fernanda Oliveira Lima",
       email: "gestao@dstransportes.com.br",
       perfil: "AUTORIZADO_GESTAO",
+      isMasterAdmin: false,
+      permissoes: getDefaultPermissionsForPerfil("AUTORIZADO_GESTAO"),
       codigoPessoal: "ADM-0002",
       ativo: true,
       ultimoLoginEm: minusHoursISO(now, 5),
@@ -63,6 +72,8 @@ export function createInitialSeedState(now = new Date()): WmsStoreState {
       nome: "Marcos Antônio Silva",
       email: "marcos.silva@dstransportes.com.br",
       perfil: "CONFERENTE",
+      isMasterAdmin: false,
+      permissoes: getDefaultPermissionsForPerfil("CONFERENTE"),
       codigoPessoal: "CONF-4829",
       ativo: true,
       ultimoLoginEm: minusHoursISO(now, 1),
@@ -76,6 +87,8 @@ export function createInitialSeedState(now = new Date()): WmsStoreState {
       nome: "Juliano Rocha Pereira",
       email: "juliano.rocha@dstransportes.com.br",
       perfil: "CONFERENTE",
+      isMasterAdmin: false,
+      permissoes: getDefaultPermissionsForPerfil("CONFERENTE"),
       codigoPessoal: "CONF-4831",
       ativo: true,
       ultimoLoginEm: minusHoursISO(now, 3),
@@ -89,6 +102,8 @@ export function createInitialSeedState(now = new Date()): WmsStoreState {
       nome: "Tiago Souza Santos",
       email: "tiago.souza@dstransportes.com.br",
       perfil: "CONFERENTE",
+      isMasterAdmin: false,
+      permissoes: getDefaultPermissionsForPerfil("CONFERENTE"),
       codigoPessoal: "CONF-4812",
       ativo: false, // Soft delete: histórico preservado, acesso bloqueado imediatamente
       inativadoEm: minusDaysISO(now, 7),

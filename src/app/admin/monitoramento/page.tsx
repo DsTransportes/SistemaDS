@@ -29,9 +29,10 @@ import {
   formatDateTimeBR,
   formatPlate,
 } from "@/lib/nfe-parser";
+import { hasPermission } from "@/lib/security/permissions";
 
 export default function MonitoramentoAoVivoPage() {
-  const { state } = useWms();
+  const { state, currentUser } = useWms();
   const [admTab, setAdmTab] = useState("resumo");
 
   const liveSessions = useMemo(
@@ -80,6 +81,7 @@ export default function MonitoramentoAoVivoPage() {
   return (
     <AppShell
       requiredArea="ADMIN"
+      requiredPermission="monitoramentoAoVivo"
       title="Monitoramento ao Vivo do Galpão"
       subtitle="Acompanhamento em tempo real + abas deslizáveis do escritório"
     >
@@ -148,12 +150,14 @@ export default function MonitoramentoAoVivoPage() {
                         ).length
                       }
                     </div>
-                    <Link
-                      href="/admin/recebimento"
-                      className="text-[11px] font-bold text-[#0095EB] hover:underline"
-                    >
-                      Ir para Recebimento →
-                    </Link>
+                    {hasPermission(currentUser, "recebimentoPrazos") && (
+                      <Link
+                        href="/admin/recebimento"
+                        className="text-[11px] font-bold text-[#0095EB] hover:underline"
+                      >
+                        Ir para Recebimento →
+                      </Link>
+                    )}
                   </div>
                 </div>
 
@@ -165,12 +169,14 @@ export default function MonitoramentoAoVivoPage() {
                         <AlertTriangle className="h-5 w-5 text-[#EF4444]" />
                         <span>ALERTA IMEDIATO: NFs com Falta de Volumes</span>
                       </div>
-                      <Link
-                        href="/admin/recebimento"
-                        className="rounded-xl bg-[#EF4444] px-3 py-1.5 text-xs font-bold text-white hover:bg-rose-600"
-                      >
-                        Abrir Recebimento ADM
-                      </Link>
+                      {hasPermission(currentUser, "recebimentoPrazos") && (
+                        <Link
+                          href="/admin/recebimento"
+                          className="rounded-xl bg-[#EF4444] px-3 py-1.5 text-xs font-bold text-white hover:bg-rose-600"
+                        >
+                          Abrir Recebimento ADM
+                        </Link>
+                      )}
                     </div>
                     <div className="grid gap-2 md:grid-cols-2">
                       {divergentNfs.map((nf) => (
@@ -366,169 +372,185 @@ export default function MonitoramentoAoVivoPage() {
               </div>
             ),
           },
-          {
-            id: "estoque",
-            label: "Estoque",
-            badge: stockNfs.length,
-            icon: <Boxes className="h-4 w-4 text-[#0095EB]" />,
-            content: (
-              <div className="rounded-2xl border border-[#E2E8F0] bg-white p-5 shadow-2xs space-y-3">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <h2 className="text-sm font-bold text-[#0B1C26]">
-                    Visão Rápida de Estoque ({stockNfs.length} NFs)
-                  </h2>
-                  <Link
-                    href="/admin/estoque"
-                    className="rounded-xl bg-[#0095EB] px-3.5 py-2 text-xs font-bold text-white hover:bg-[#007AC2]"
-                  >
-                    Abrir Rastreio Completo & Autorizar Envio →
-                  </Link>
-                </div>
-                <div className="divide-y divide-slate-100">
-                  {stockNfs.slice(0, 6).map((nf) => {
-                    const prazo = computePrazoInfo(nf.dataLimiteEntrega);
-                    return (
-                      <div
-                        key={nf.id}
-                        className="py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs"
-                      >
-                        <div>
-                          <span className="font-mono font-bold text-[#0B1C26]">
-                            NF {nf.numeroNf}
-                          </span>{" "}
-                          — {nf.destinatarioNome} ({nf.destinatarioCidade}/
-                          {nf.destinatarioUf})
-                        </div>
-                        <div className="flex items-center gap-2">
-                          <PrazoBadge cor={prazo.cor} label={prazo.label} />
-                          <NfStatusBadge status={nf.status} />
-                        </div>
-                      </div>
-                    );
-                  })}
-                </div>
-              </div>
-            ),
-          },
-          {
-            id: "alertas",
-            label: "Alertas",
-            icon: <BellRing className="h-4 w-4 text-[#EF4444]" />,
-            content: (
-              <div className="rounded-2xl border border-[#E2E8F0] bg-white p-5 shadow-2xs space-y-3">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <h2 className="text-sm font-bold text-[#0B1C26]">
-                    Resumo de Prazos Críticos e Atenção
-                  </h2>
-                  <Link
-                    href="/admin/alertas"
-                    className="rounded-xl bg-[#0095EB] px-3.5 py-2 text-xs font-bold text-white hover:bg-[#007AC2]"
-                  >
-                    Gerenciar Prazos na Central →
-                  </Link>
-                </div>
-                <div className="divide-y divide-slate-100">
-                  {stockNfs
-                    .filter((nf) => {
-                      const p = computePrazoInfo(nf.dataLimiteEntrega);
-                      return p.cor !== "VERDE";
-                    })
-                    .map((nf) => {
-                      const p = computePrazoInfo(nf.dataLimiteEntrega);
-                      return (
-                        <div
-                          key={nf.id}
-                          className="py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs"
+          ...(hasPermission(currentUser, "estoqueAutorizarEnvio")
+            ? [
+                {
+                  id: "estoque",
+                  label: "Estoque",
+                  badge: stockNfs.length,
+                  icon: <Boxes className="h-4 w-4 text-[#0095EB]" />,
+                  content: (
+                    <div className="rounded-2xl border border-[#E2E8F0] bg-white p-5 shadow-2xs space-y-3">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <h2 className="text-sm font-bold text-[#0B1C26]">
+                          Visão Rápida de Estoque ({stockNfs.length} NFs)
+                        </h2>
+                        <Link
+                          href="/admin/estoque"
+                          className="rounded-xl bg-[#0095EB] px-3.5 py-2 text-xs font-bold text-white hover:bg-[#007AC2]"
                         >
-                          <span>
-                            <strong className="font-mono">NF {nf.numeroNf}</strong>{" "}
-                            • {nf.destinatarioCidade}/{nf.destinatarioUf}
-                          </span>
-                          <PrazoBadge cor={p.cor} label={p.label} />
-                        </div>
-                      );
-                    })}
-                </div>
-              </div>
-            ),
-          },
-          {
-            id: "enviados",
-            label: "Enviados",
-            badge: state.registrosEnviados.length,
-            icon: <Send className="h-4 w-4 text-[#10B981]" />,
-            content: (
-              <div className="rounded-2xl border border-[#E2E8F0] bg-white p-5 shadow-2xs space-y-3">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <h2 className="text-sm font-bold text-[#0B1C26]">
-                    Últimos Envios Baixados ({state.registrosEnviados.length})
-                  </h2>
-                  <Link
-                    href="/admin/enviados"
-                    className="rounded-xl bg-[#0095EB] px-3.5 py-2 text-xs font-bold text-white hover:bg-[#007AC2]"
-                  >
-                    Filtrar por Período & Exportar CSV/Excel/PDF →
-                  </Link>
-                </div>
-                <div className="divide-y divide-slate-100 text-xs">
-                  {state.registrosEnviados.slice(0, 5).map((r) => (
-                    <div
-                      key={r.id}
-                      className="py-2.5 flex flex-wrap items-center justify-between gap-2"
-                    >
-                      <span>
-                        <strong className="font-mono">NF {r.numeroNf}</strong> •{" "}
-                        {r.destinatarioNome} ({r.cidadeUfDestino})
-                      </span>
-                      <span className="text-[#64748B]">
-                        {r.motoristaSaida} ({formatPlate(r.placaSaida)}) •{" "}
-                        {formatDateTimeBR(r.dataSaida)}
-                      </span>
-                    </div>
-                  ))}
-                </div>
-              </div>
-            ),
-          },
-          {
-            id: "auditoria",
-            label: "Auditoria",
-            badge: state.auditoriaLogs.length,
-            icon: <FileClock className="h-4 w-4 text-[#64748B]" />,
-            content: (
-              <div className="rounded-2xl border border-[#E2E8F0] bg-white p-5 shadow-2xs space-y-3">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <h2 className="text-sm font-bold text-[#0B1C26]">
-                    Eventos Recentes de Auditoria Imutável
-                  </h2>
-                  <Link
-                    href="/admin/auditoria"
-                    className="rounded-xl bg-[#0095EB] px-3.5 py-2 text-xs font-bold text-white hover:bg-[#007AC2]"
-                  >
-                    Ver Auditoria Completa →
-                  </Link>
-                </div>
-                <div className="divide-y divide-slate-100 text-xs">
-                  {state.auditoriaLogs.slice(0, 6).map((l) => (
-                    <div
-                      key={l.id}
-                      className="py-2.5 flex flex-wrap items-center justify-between gap-2"
-                    >
-                      <div>
-                        <span className="font-mono font-bold text-[#0B1C26]">
-                          {l.acao}
-                        </span>{" "}
-                        — <span className="text-[#64748B]">{l.detalhes}</span>
+                          Abrir Rastreio Completo & Autorizar Envio →
+                        </Link>
                       </div>
-                      <span className="font-mono text-[11px] text-[#64748B]">
-                        {formatDateTimeBR(l.criadoEm)}
-                      </span>
+                      <div className="divide-y divide-slate-100">
+                        {stockNfs.slice(0, 6).map((nf) => {
+                          const prazo = computePrazoInfo(nf.dataLimiteEntrega);
+                          return (
+                            <div
+                              key={nf.id}
+                              className="py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs"
+                            >
+                              <div>
+                                <span className="font-mono font-bold text-[#0B1C26]">
+                                  NF {nf.numeroNf}
+                                </span>{" "}
+                                — {nf.destinatarioNome} ({nf.destinatarioCidade}/
+                                {nf.destinatarioUf})
+                              </div>
+                              <div className="flex items-center gap-2">
+                                <PrazoBadge cor={prazo.cor} label={prazo.label} />
+                                <NfStatusBadge status={nf.status} />
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </div>
                     </div>
-                  ))}
-                </div>
-              </div>
-            ),
-          },
+                  ),
+                },
+              ]
+            : []),
+          ...(hasPermission(currentUser, "recebimentoPrazos")
+            ? [
+                {
+                  id: "alertas",
+                  label: "Alertas",
+                  icon: <BellRing className="h-4 w-4 text-[#EF4444]" />,
+                  content: (
+                    <div className="rounded-2xl border border-[#E2E8F0] bg-white p-5 shadow-2xs space-y-3">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <h2 className="text-sm font-bold text-[#0B1C26]">
+                          Resumo de Prazos Críticos e Atenção
+                        </h2>
+                        <Link
+                          href="/admin/alertas"
+                          className="rounded-xl bg-[#0095EB] px-3.5 py-2 text-xs font-bold text-white hover:bg-[#007AC2]"
+                        >
+                          Gerenciar Prazos na Central →
+                        </Link>
+                      </div>
+                      <div className="divide-y divide-slate-100">
+                        {stockNfs
+                          .filter((nf) => {
+                            const p = computePrazoInfo(nf.dataLimiteEntrega);
+                            return p.cor !== "VERDE";
+                          })
+                          .map((nf) => {
+                            const p = computePrazoInfo(nf.dataLimiteEntrega);
+                            return (
+                              <div
+                                key={nf.id}
+                                className="py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs"
+                              >
+                                <span>
+                                  <strong className="font-mono">NF {nf.numeroNf}</strong>{" "}
+                                  • {nf.destinatarioCidade}/{nf.destinatarioUf}
+                                </span>
+                                <PrazoBadge cor={p.cor} label={p.label} />
+                              </div>
+                            );
+                          })}
+                      </div>
+                    </div>
+                  ),
+                },
+              ]
+            : []),
+          ...(hasPermission(currentUser, "enviadosExportar")
+            ? [
+                {
+                  id: "enviados",
+                  label: "Enviados",
+                  badge: state.registrosEnviados.length,
+                  icon: <Send className="h-4 w-4 text-[#10B981]" />,
+                  content: (
+                    <div className="rounded-2xl border border-[#E2E8F0] bg-white p-5 shadow-2xs space-y-3">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <h2 className="text-sm font-bold text-[#0B1C26]">
+                          Últimos Envios Baixados ({state.registrosEnviados.length})
+                        </h2>
+                        <Link
+                          href="/admin/enviados"
+                          className="rounded-xl bg-[#0095EB] px-3.5 py-2 text-xs font-bold text-white hover:bg-[#007AC2]"
+                        >
+                          Filtrar por Período & Exportar CSV/Excel/PDF →
+                        </Link>
+                      </div>
+                      <div className="divide-y divide-slate-100 text-xs">
+                        {state.registrosEnviados.slice(0, 5).map((r) => (
+                          <div
+                            key={r.id}
+                            className="py-2.5 flex flex-wrap items-center justify-between gap-2"
+                          >
+                            <span>
+                              <strong className="font-mono">NF {r.numeroNf}</strong> •{" "}
+                              {r.destinatarioNome} ({r.cidadeUfDestino})
+                            </span>
+                            <span className="text-[#64748B]">
+                              {r.motoristaSaida} ({formatPlate(r.placaSaida)}) •{" "}
+                              {formatDateTimeBR(r.dataSaida)}
+                            </span>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  ),
+                },
+              ]
+            : []),
+          ...(hasPermission(currentUser, "auditoriaVer")
+            ? [
+                {
+                  id: "auditoria",
+                  label: "Auditoria",
+                  badge: state.auditoriaLogs.length,
+                  icon: <FileClock className="h-4 w-4 text-[#64748B]" />,
+                  content: (
+                    <div className="rounded-2xl border border-[#E2E8F0] bg-white p-5 shadow-2xs space-y-3">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <h2 className="text-sm font-bold text-[#0B1C26]">
+                          Eventos Recentes de Auditoria Imutável
+                        </h2>
+                        <Link
+                          href="/admin/auditoria"
+                          className="rounded-xl bg-[#0095EB] px-3.5 py-2 text-xs font-bold text-white hover:bg-[#007AC2]"
+                        >
+                          Ver Auditoria Completa →
+                        </Link>
+                      </div>
+                      <div className="divide-y divide-slate-100 text-xs">
+                        {state.auditoriaLogs.slice(0, 6).map((l) => (
+                          <div
+                            key={l.id}
+                            className="py-2.5 flex flex-wrap items-center justify-between gap-2"
+                          >
+                            <div>
+                              <span className="font-mono font-bold text-[#0B1C26]">
+                                {l.acao}
+                              </span>{" "}
+                              — <span className="text-[#64748B]">{l.detalhes}</span>
+                            </div>
+                            <span className="font-mono text-[11px] text-[#64748B]">
+                              {formatDateTimeBR(l.criadoEm)}
+                            </span>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  ),
+                },
+              ]
+            : []),
         ]}
       />
     </AppShell>

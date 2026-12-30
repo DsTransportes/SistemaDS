@@ -259,6 +259,7 @@ export default function BipagemEntradaPage() {
   return (
     <AppShell
       requiredArea="CONFERENTE"
+      requiredPermission="conferenciaEntrada"
       title={`Bipagem Simultânea • ${sessao.codigoSessao}`}
       subtitle="Conferência de múltiplos volumes e NFs ao mesmo tempo"
     >

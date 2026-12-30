@@ -1,9 +1,13 @@
 import { NextResponse } from "next/server";
 import { checkRateLimit } from "@/lib/security/rate-limit";
+import {
+  getMasterAdminEmail,
+  hasAnyAdminPermission,
+  hasPermission,
+} from "@/lib/security/permissions";
 import { fetchScopedSupabaseContext } from "@/lib/supabase/queries";
 import { createWmsAdminClient } from "@/lib/supabase/server";
-import { isAdminRole } from "@/lib/wms-engine";
-import type { CategoriaAuditoria, Usuario } from "@/types/wms";
+import type { CategoriaAuditoria, PermissaoKey, Usuario } from "@/types/wms";
 
 export async function ensureSupabaseApiContext(
   request: Request,
@@ -11,6 +15,7 @@ export async function ensureSupabaseApiContext(
     rateLimitKey: string;
     rateLimitMax: number;
     requireAdmin?: boolean;
+    requiredPermission?: PermissaoKey;
   }
 ) {
   const ip =
@@ -50,11 +55,30 @@ export async function ensureSupabaseApiContext(
     };
   }
 
-  if (options.requireAdmin && !isAdminRole(ctx.currentUser.perfil)) {
+  if (options.requireAdmin && !hasAnyAdminPermission(ctx.currentUser)) {
     return {
       ok: false as const,
       response: NextResponse.json(
-        { ok: false, message: "Acesso restrito ao perfil administrativo." },
+        {
+          ok: false,
+          message: `Acesso restrito ao perfil administrativo autorizado por ${getMasterAdminEmail()}.`,
+        },
+        { status: 403 }
+      ),
+    };
+  }
+
+  if (
+    options.requiredPermission &&
+    !hasPermission(ctx.currentUser, options.requiredPermission)
+  ) {
+    return {
+      ok: false as const,
+      response: NextResponse.json(
+        {
+          ok: false,
+          message: `Permissão "${options.requiredPermission}" não concedida pelo administrador master (${getMasterAdminEmail()}).`,
+        },
         { status: 403 }
       ),
     };

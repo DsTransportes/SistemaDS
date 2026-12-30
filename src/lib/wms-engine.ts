@@ -5,6 +5,11 @@ import {
   sanitizeBarcodeOrKeyPostel,
 } from "@/lib/postel";
 import { verifyPasswordSecure } from "@/lib/security/crypto";
+import {
+  getMasterAdminEmail,
+  hasPermission,
+  isMasterAdminUser,
+} from "@/lib/security/permissions";
 import type {
   AuditoriaLog,
   AuxiliarSessao,
@@ -169,7 +174,19 @@ export function userCanAccessSession(
   sessao: SessaoConferencia
 ): boolean {
   if (!user.ativo) return false;
-  if (isAdminRole(user.perfil)) return true;
+  if (
+    isMasterAdminUser(user) ||
+    hasPermission(user, "monitoramentoAoVivo") ||
+    hasPermission(user, "recebimentoPrazos") ||
+    hasPermission(user, "estoqueAutorizarEnvio")
+  ) {
+    return true;
+  }
+  const requiredPerm =
+    sessao.tipoOperacao === "ENTRADA"
+      ? "conferenciaEntrada"
+      : "conferenciaSaida";
+  if (!hasPermission(user, requiredPerm)) return false;
   if (sessao.conferentePrincipalId === user.id) return true;
   return sessao.auxiliares.some((a) => a.usuarioId === user.id);
 }
@@ -184,8 +201,11 @@ export function createEntrySession(
     nfs: NFeParsedData[];
   }
 ): { ok: true; sessionId: string; nextState: WmsStoreState } | { ok: false; message: string } {
-  if (!actor.ativo) {
-    return { ok: false, message: "Usuário inativo não pode abrir conferência." };
+  if (!actor.ativo || !hasPermission(actor, "conferenciaEntrada")) {
+    return {
+      ok: false,
+      message: `Usuário sem permissão para Conferência de Entrada (solicite ao ADM ${getMasterAdminEmail()}).`,
+    };
   }
   if (params.nfs.length === 0) {
     return { ok: false, message: "Leia ao menos uma NF-e de 44 dígitos para iniciar." };
@@ -322,8 +342,11 @@ export function createOutboundSession(
     notaFiscalIds: string[];
   }
 ): { ok: true; sessionId: string; nextState: WmsStoreState } | { ok: false; message: string } {
-  if (!actor.ativo) {
-    return { ok: false, message: "Usuário inativo não pode iniciar saída." };
+  if (!actor.ativo || !hasPermission(actor, "conferenciaSaida")) {
+    return {
+      ok: false,
+      message: `Usuário sem permissão para Conferência de Saída (solicite ao ADM ${getMasterAdminEmail()}).`,
+    };
   }
   const targetNfs = state.notasFiscais.filter(
     (n) => params.notaFiscalIds.includes(n.id) && n.status === "AUTORIZADA_PARA_ENVIO"
@@ -517,6 +540,36 @@ export function processAtomicScan(
           atorCodigo: actor.codigoPessoal,
           atorPerfil: actor.perfil,
           detalhes: `Tentativa bloqueada de bipar na sessão ${sessao.codigoSessao} sem vínculo.`,
+        }),
+      },
+    };
+  }
+
+  const requiredScanPerm =
+    sessao.tipoOperacao === "ENTRADA"
+      ? "conferenciaEntrada"
+      : "conferenciaSaida";
+  if (!hasPermission(actor, requiredScanPerm)) {
+    return {
+      result: {
+        ok: false,
+        code: "UNAUTHORIZED",
+        message: `Conta sem permissão para bipagem de ${
+          sessao.tipoOperacao === "ENTRADA" ? "Entrada" : "Saída"
+        } (solicite ao ADM Master).`,
+      },
+      nextState: {
+        ...state,
+        auditoriaLogs: appendAuditLog(state, {
+          categoria: "BIPAGEM_ANTIFRAUDE",
+          acao: "TENTATIVA_BIP_SEM_PERMISSAO",
+          tabelaAfetada: "sessoes_conferencia",
+          registroId: sessao.id,
+          atorId: actor.id,
+          atorNome: actor.nome,
+          atorCodigo: actor.codigoPessoal,
+          atorPerfil: actor.perfil,
+          detalhes: `Tentativa bloqueada na sessão ${sessao.codigoSessao}: conta sem permissão ${requiredScanPerm}.`,
         }),
       },
     };
@@ -860,8 +913,11 @@ export function confirmAdminStorageAndDeadline(
     motivo?: string;
   }
 ): { ok: true; nextState: WmsStoreState } | { ok: false; message: string } {
-  if (!actor.ativo || !isAdminRole(actor.perfil)) {
-    return { ok: false, message: "Ação restrita ao perfil ADMIN / Gestão." };
+  if (!actor.ativo || !hasPermission(actor, "recebimentoPrazos")) {
+    return {
+      ok: false,
+      message: `Ação restrita a usuários autorizados com permissão de Recebimento & Prazos.`,
+    };
   }
 
   const nf = state.notasFiscais.find((n) => n.id === params.notaFiscalId);
@@ -941,8 +997,11 @@ export function authorizeNfsForDispatch(
   actor: Usuario,
   notaFiscalIds: string[]
 ): { ok: true; count: number; nextState: WmsStoreState } | { ok: false; message: string } {
-  if (!actor.ativo || !isAdminRole(actor.perfil)) {
-    return { ok: false, message: "Apenas ADMIN / Gestão pode autorizar envio." };
+  if (!actor.ativo || !hasPermission(actor, "estoqueAutorizarEnvio")) {
+    return {
+      ok: false,
+      message: "Sem permissão para autorizar envio de cargas.",
+    };
   }
 
   const idSet = new Set(notaFiscalIds);

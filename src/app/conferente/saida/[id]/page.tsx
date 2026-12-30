@@ -107,7 +107,11 @@ export default function BipagemSaidaPage() {
 
   if (!sessao) {
     return (
-      <AppShell requiredArea="CONFERENTE" title="Saída não encontrada">
+      <AppShell
+        requiredArea="CONFERENTE"
+        requiredPermission="conferenciaSaida"
+        title="Saída não encontrada"
+      >
         <div className="rounded-xl bg-white p-6 text-center text-sm text-[#64748B]">
           Sessão de saída não encontrada.
         </div>
@@ -121,6 +125,7 @@ export default function BipagemSaidaPage() {
   return (
     <AppShell
       requiredArea="CONFERENTE"
+      requiredPermission="conferenciaSaida"
       title={`Expedição • ${sessao.codigoSessao}`}
       subtitle="Bipagem de saída com baixa automática para Registro de Enviados"
     >

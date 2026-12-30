@@ -104,6 +104,7 @@ export default function RegistroEnviadosPage() {
   return (
     <AppShell
       requiredArea="ADMIN"
+      requiredPermission="enviadosExportar"
       title="Registro Permanente de Enviados"
       subtitle="Histórico definitivo de expedições com filtros por período e exportação CSV, Excel e PDF"
     >

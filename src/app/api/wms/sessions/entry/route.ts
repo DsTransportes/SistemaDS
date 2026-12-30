@@ -41,6 +41,7 @@ export async function POST(request: Request) {
   const guard = await ensureSupabaseApiContext(request, {
     rateLimitKey: "wms-entry",
     rateLimitMax: 30,
+    requiredPermission: "conferenciaEntrada",
   });
   if (!guard.ok) return guard.response;
 

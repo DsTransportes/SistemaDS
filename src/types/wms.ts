@@ -1,5 +1,17 @@
 export type PerfilUsuario = "ADMIN" | "AUTORIZADO_GESTAO" | "CONFERENTE";
 
+export type PermissaoKey =
+  | "conferenciaEntrada"
+  | "conferenciaSaida"
+  | "monitoramentoAoVivo"
+  | "recebimentoPrazos"
+  | "estoqueAutorizarEnvio"
+  | "enviadosExportar"
+  | "auditoriaVer"
+  | "criarAcessosConferente";
+
+export type PermissoesUsuario = Record<PermissaoKey, boolean>;
+
 export type TipoOperacao = "ENTRADA" | "SAIDA";
 
 export type StatusSessao =
@@ -38,6 +50,8 @@ export interface Usuario {
   nome: string;
   email: string;
   perfil: PerfilUsuario;
+  isMasterAdmin: boolean;
+  permissoes: PermissoesUsuario;
   codigoPessoal: string; // Ex.: CONF-4829, ADM-0001
   ativo: boolean;
   passwordHash: string; // PBKDF2/SHA256 hash no protótipo; Supabase Auth em prod
