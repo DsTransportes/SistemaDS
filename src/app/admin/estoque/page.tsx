@@ -1,14 +1,19 @@
 "use client";
 
-import React, { useMemo, useState } from "react";
+import React, { useCallback, useMemo, useState } from "react";
 import {
   CheckCircle2,
   CheckSquare,
+  Eye,
   Search,
   Send,
   Square,
 } from "lucide-react";
 import { AppShell } from "@/components/layout/AppShell";
+import {
+  buildVolumeSearchText,
+  NfDetailsDrawer,
+} from "@/components/modals/NfDetailsDrawer";
 import { useWms } from "@/components/providers/WmsProvider";
 import { NfStatusBadge, PrazoBadge } from "@/components/ui/StatusBadge";
 import {
@@ -23,7 +28,7 @@ import {
 } from "@/lib/nfe-parser";
 import { matchesPostelSearch } from "@/lib/postel";
 import { hasPermission } from "@/lib/security/permissions";
-import type { CorPrazo, StatusNF } from "@/types/wms";
+import type { CorPrazo, NotaFiscal, StatusNF } from "@/types/wms";
 
 const AUTH_STEPS = [
   "Validando seleção de notas fiscais...",
@@ -50,10 +55,14 @@ export default function EstoqueRastreioPage() {
   const [editingDeadlineNfId, setEditingDeadlineNfId] = useState<string | null>(
     null
   );
+  const [boxDraft, setBoxDraft] = useState("");
   const [deadlineDraft, setDeadlineDraft] = useState("");
   const [deadlineReason, setDeadlineReason] = useState("");
+  const [selectedNfId, setSelectedNfId] = useState<string | null>(null);
 
-  const stockNfs = useMemo(
+  const canEditDeadlineOrBox = hasPermission(currentUser, "recebimentoPrazos");
+
+  const activeStockNfs = useMemo(
     () =>
       state.notasFiscais.filter(
         (n) =>
@@ -68,27 +77,40 @@ export default function EstoqueRastreioPage() {
     [state.notasFiscais]
   );
 
+  const shippedNfs = useMemo(
+    () =>
+      state.notasFiscais.filter((n) => n.ativo && n.status === "ENVIADA"),
+    [state.notasFiscais]
+  );
+
   const cities = useMemo(
     () =>
       Array.from(
-        new Set(stockNfs.map((n) => `${n.destinatarioCidade}/${n.destinatarioUf}`))
+        new Set(
+          [...activeStockNfs, ...shippedNfs].map(
+            (n) => `${n.destinatarioCidade}/${n.destinatarioUf}`
+          )
+        )
       ).sort(),
-    [stockNfs]
+    [activeStockNfs, shippedNfs]
   );
 
-  const filtered = useMemo(() => {
-    return stockNfs.filter((nf) => {
+  const matchesFilters = useCallback(
+    (nf: NotaFiscal) => {
       const cityUf = `${nf.destinatarioCidade}/${nf.destinatarioUf}`;
       if (cityFilter !== "TODAS" && cityUf !== cityFilter) return false;
-      if (statusFilter !== "TODOS" && nf.status !== statusFilter) return false;
       const prazo = computePrazoInfo(nf.dataLimiteEntrega);
       if (corFilter !== "TODAS" && prazo.cor !== corFilter) return false;
 
       if (!query.trim()) return true;
       const nfVolumes = state.volumes
         .filter((v) => v.notaFiscalId === nf.id)
-        .map((v) => v.codigoBarras)
+        .map((v) => buildVolumeSearchText(v, nf.quantidadeVolumesEsperada))
         .join(" ");
+
+      const sessaoSaida = nf.sessaoSaidaId
+        ? state.sessoes.find((s) => s.id === nf.sessaoSaidaId)
+        : undefined;
 
       const haystack = [
         nf.chaveAcesso,
@@ -105,13 +127,90 @@ export default function EstoqueRastreioPage() {
         nf.motoristaEntrada || "",
         nf.conferenteEntradaResumo || "",
         nf.localizacaoArmazem || "",
+        sessaoSaida?.motoristaNome || "",
+        sessaoSaida?.placaVeiculo || "",
         nfVolumes,
       ].join(" ");
 
       // Lei de Postel na pesquisa global: ignora acentos, pontos, traços e barras
       return matchesPostelSearch(haystack, query);
+    },
+    [state.volumes, state.sessoes, query, cityFilter, corFilter]
+  );
+
+  const filteredActive = useMemo(() => {
+    if (statusFilter === "ENVIADA") return [];
+    return activeStockNfs.filter((nf) => {
+      if (statusFilter !== "TODOS" && nf.status !== statusFilter) return false;
+      return matchesFilters(nf);
     });
-  }, [stockNfs, state.volumes, query, cityFilter, statusFilter, corFilter]);
+  }, [activeStockNfs, statusFilter, matchesFilters]);
+
+  const filteredShipped = useMemo(() => {
+    if (statusFilter !== "ENVIADA" && !(statusFilter === "TODOS" && query.trim())) {
+      return [];
+    }
+    return shippedNfs.filter(matchesFilters);
+  }, [shippedNfs, statusFilter, query, matchesFilters]);
+
+  const filtered =
+    statusFilter === "ENVIADA" ? filteredShipped : filteredActive;
+
+  const selectedNf = useMemo(
+    () =>
+      selectedNfId
+        ? state.notasFiscais.find((n) => n.id === selectedNfId && n.ativo) ??
+          null
+        : null,
+    [selectedNfId, state.notasFiscais]
+  );
+
+  const selectedNfVolumes = useMemo(
+    () =>
+      selectedNf
+        ? state.volumes.filter((v) => v.notaFiscalId === selectedNf.id)
+        : [],
+    [selectedNf, state.volumes]
+  );
+
+  const selectedEntradaSessao = useMemo(
+    () =>
+      selectedNf?.sessaoEntradaId
+        ? state.sessoes.find((s) => s.id === selectedNf.sessaoEntradaId) ?? null
+        : null,
+    [selectedNf, state.sessoes]
+  );
+
+  const selectedSaidaSessao = useMemo(
+    () =>
+      selectedNf?.sessaoSaidaId
+        ? state.sessoes.find((s) => s.id === selectedNf.sessaoSaidaId) ?? null
+        : null,
+    [selectedNf, state.sessoes]
+  );
+
+  const selectedRegistroEnviado = useMemo(
+    () =>
+      selectedNf
+        ? state.registrosEnviados.find(
+            (r) => r.notaFiscalId === selectedNf.id
+          ) ?? null
+        : null,
+    [selectedNf, state.registrosEnviados]
+  );
+
+  const openDeadlineEditor = (nf: NotaFiscal) => {
+    setSelectedNfId(null);
+    setEditingDeadlineNfId(nf.id);
+    setBoxDraft(nf.localizacaoArmazem ?? "");
+    setDeadlineDraft(nf.dataLimiteEntrega ?? "");
+    setDeadlineReason("");
+    window.setTimeout(() => {
+      document
+        .getElementById(`nf-card-${nf.id}`)
+        ?.scrollIntoView({ behavior: "smooth", block: "center" });
+    }, 120);
+  };
 
   const toggleSelect = (id: string) => {
     setSelectedIds((prev) =>
@@ -168,7 +267,7 @@ export default function EstoqueRastreioPage() {
               type="text"
               value={query}
               onChange={(e) => setQuery(e.target.value)}
-              placeholder="Ex.: 12345678000190 encontra 12.345.678/0001-90 • sao paulo encontra São Paulo • NF, placa, volume, CONF-XXXX"
+              placeholder="Ex.: 12345678000190 encontra 12.345.678/0001-90 • sao paulo encontra São Paulo • NF, placa, volume, descrição, CONF-XXXX"
               className="h-11 w-full rounded-xl border border-[#E2E8F0] bg-[#F4F7F9] pl-10 pr-4 text-xs sm:text-sm outline-none focus:border-[#0095EB] focus:bg-white"
             />
           </div>
@@ -195,11 +294,12 @@ export default function EstoqueRastreioPage() {
                 }
                 className="h-9 rounded-lg border border-[#E2E8F0] bg-[#F4F7F9] px-2.5 text-xs font-medium"
               >
-                <option value="TODOS">Todos Status</option>
+                <option value="TODOS">Todos Status (Ativo)</option>
                 <option value="ARMAZENADA">Armazenada</option>
                 <option value="AUTORIZADA_PARA_ENVIO">Autorizada p/ Envio</option>
                 <option value="CONFERIDA">Conferida (Aguard. ADM)</option>
                 <option value="DIVERGENTE">Divergente</option>
+                <option value="ENVIADA">Já Enviada (Saiu do Galpão)</option>
               </select>
 
               <select
@@ -237,18 +337,45 @@ export default function EstoqueRastreioPage() {
               const selected = selectedIds.includes(nf.id);
               const canAuthorize =
                 nf.status === "ARMAZENADA" || nf.status === "CONFERIDA";
+              const nfVols = state.volumes.filter(
+                (v) => v.notaFiscalId === nf.id
+              );
+              const matchedVolumesCount = query.trim()
+                ? nfVols.filter((v) =>
+                    matchesPostelSearch(
+                      buildVolumeSearchText(v, nf.quantidadeVolumesEsperada),
+                      query
+                    )
+                  ).length
+                : 0;
+              const shippedVolsCount = nfVols.filter(
+                (v) => v.conferidoSaida
+              ).length;
 
               return (
                 <div
                   key={nf.id}
-                  className="p-4 space-y-2.5 hover:bg-[#E6F4FD]/30 transition"
+                  id={`nf-card-${nf.id}`}
+                  role="button"
+                  tabIndex={0}
+                  onClick={() => setSelectedNfId(nf.id)}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter" || e.key === " ") {
+                      e.preventDefault();
+                      setSelectedNfId(nf.id);
+                    }
+                  }}
+                  className="cursor-pointer border-l-4 border-l-transparent p-4 space-y-2.5 hover:border-l-[#0095EB] hover:bg-[#E6F4FD]/45 focus:bg-[#E6F4FD]/45 focus:outline-none transition"
                 >
                   <div className="flex flex-wrap items-start justify-between gap-3">
                     <div className="flex items-start gap-3">
                       {canAuthorize ? (
                         <button
                           type="button"
-                          onClick={() => toggleSelect(nf.id)}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            toggleSelect(nf.id);
+                          }}
                           className="mt-0.5 text-[#64748B] hover:text-[#0095EB]"
                           aria-label={`Selecionar NF ${nf.numeroNf}`}
                         >
@@ -269,6 +396,11 @@ export default function EstoqueRastreioPage() {
                           </span>
                           <NfStatusBadge status={nf.status} />
                           <PrazoBadge cor={prazo.cor} label={prazo.label} />
+                          {matchedVolumesCount > 0 && (
+                            <span className="rounded-full bg-[#0095EB] px-2 py-0.5 text-[10px] font-bold text-white">
+                              {matchedVolumesCount} volume(s) na busca
+                            </span>
+                          )}
                         </div>
 
                         <p className="text-xs font-semibold text-[#0B1C26]">
@@ -298,16 +430,27 @@ export default function EstoqueRastreioPage() {
                       <span className="font-mono text-xs font-bold text-[#0B1C26]">
                         {nf.quantidadeVolumesConferidaEntrada}/
                         {nf.quantidadeVolumesEsperada} vols
+                        {shippedVolsCount > 0 &&
+                          nf.status !== "ENVIADA" &&
+                          ` • ${shippedVolsCount} saiu`}
                       </span>
-                      {hasPermission(currentUser, "recebimentoPrazos") && (
+                      <span className="inline-flex items-center gap-1 rounded-lg bg-[#E6F4FD] px-2 py-0.5 text-[11px] font-semibold text-[#007AC2]">
+                        <Eye className="h-3 w-3" />
+                        <span>Ver volumes →</span>
+                      </span>
+                      {canEditDeadlineOrBox && nf.status !== "ENVIADA" && (
                         <button
                           type="button"
-                          onClick={() => {
-                            setEditingDeadlineNfId(
-                              editingDeadlineNfId === nf.id ? null : nf.id
-                            );
-                            setDeadlineDraft(nf.dataLimiteEntrega ?? "");
-                            setDeadlineReason("");
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            if (editingDeadlineNfId === nf.id) {
+                              setEditingDeadlineNfId(null);
+                            } else {
+                              setEditingDeadlineNfId(nf.id);
+                              setBoxDraft(nf.localizacaoArmazem ?? "");
+                              setDeadlineDraft(nf.dataLimiteEntrega ?? "");
+                              setDeadlineReason("");
+                            }
                           }}
                           className="text-[11px] font-bold text-[#0095EB] underline hover:text-[#007AC2]"
                         >
@@ -317,9 +460,24 @@ export default function EstoqueRastreioPage() {
                     </div>
                   </div>
 
-                  {editingDeadlineNfId === nf.id &&
-                    hasPermission(currentUser, "recebimentoPrazos") && (
-                    <div className="ml-8 rounded-xl border border-[#E2E8F0] bg-[#F4F7F9] p-3 flex flex-wrap items-end gap-2">
+                  {editingDeadlineNfId === nf.id && canEditDeadlineOrBox && (
+                    <div
+                      onClick={(e) => e.stopPropagation()}
+                      onKeyDown={(e) => e.stopPropagation()}
+                      className="ml-8 rounded-xl border border-[#E2E8F0] bg-[#F4F7F9] p-3 flex flex-wrap items-end gap-2"
+                    >
+                      <div>
+                        <label className="block text-[10px] font-bold uppercase text-[#64748B] mb-1">
+                          Box / Rua
+                        </label>
+                        <input
+                          type="text"
+                          value={boxDraft}
+                          onChange={(e) => setBoxDraft(e.target.value)}
+                          placeholder="Ex.: Rua B - Box 04"
+                          className="h-9 w-36 rounded-lg border border-[#E2E8F0] bg-white px-2.5 text-xs"
+                        />
+                      </div>
                       <div>
                         <label className="block text-[10px] font-bold uppercase text-[#64748B] mb-1">
                           Data Limite
@@ -339,7 +497,7 @@ export default function EstoqueRastreioPage() {
                           type="text"
                           value={deadlineReason}
                           onChange={(e) => setDeadlineReason(e.target.value)}
-                          placeholder="Motivo da alteração de prazo"
+                          placeholder="Motivo da alteração de prazo ou box"
                           className="h-9 w-full rounded-lg border border-[#E2E8F0] bg-white px-2.5 text-xs"
                         />
                       </div>
@@ -348,13 +506,14 @@ export default function EstoqueRastreioPage() {
                         onClick={async () => {
                           const r = await saveAdminReceivingAndDeadline({
                             notaFiscalId: nf.id,
+                            localizacaoArmazem: boxDraft.trim() || null,
                             dataLimiteEntrega: deadlineDraft || null,
                             motivo: deadlineReason,
                           });
                           if (r.ok) {
                             setEditingDeadlineNfId(null);
                             setFeedback(
-                              `Prazo da NF ${nf.numeroNf} atualizado com log de auditoria.`
+                              `Prazo/Box da NF ${nf.numeroNf} atualizado com log de auditoria.`
                             );
                           }
                         }}
@@ -370,11 +529,80 @@ export default function EstoqueRastreioPage() {
           </div>
           {filtered.length === 0 && (
             <p className="p-8 text-center text-xs text-[#64748B]">
-              Nenhuma NF encontrada no estoque ativo para os filtros aplicados.
+              Nenhuma NF encontrada para os filtros aplicados.
             </p>
           )}
         </div>
+
+        {/* Resultados complementares de NFs já enviadas na pesquisa global */}
+        {statusFilter === "TODOS" &&
+          query.trim() &&
+          filteredShipped.length > 0 && (
+            <div className="rounded-2xl border border-[#0095EB]/30 bg-white shadow-2xs overflow-hidden">
+              <div className="border-b border-[#E2E8F0] bg-[#E6F4FD]/60 px-4 py-2.5 flex items-center justify-between">
+                <span className="text-xs font-bold text-[#007AC2]">
+                  Expedidos / Já Saíram do Galpão ({filteredShipped.length}{" "}
+                  encontrada(s) na busca)
+                </span>
+              </div>
+              <div className="divide-y divide-slate-100">
+                {filteredShipped.map((nf) => {
+                  const prazo = computePrazoInfo(nf.dataLimiteEntrega);
+                  return (
+                    <div
+                      key={nf.id}
+                      role="button"
+                      tabIndex={0}
+                      onClick={() => setSelectedNfId(nf.id)}
+                      onKeyDown={(e) => {
+                        if (e.key === "Enter" || e.key === " ") {
+                          e.preventDefault();
+                          setSelectedNfId(nf.id);
+                        }
+                      }}
+                      className="cursor-pointer border-l-4 border-l-transparent p-4 flex flex-wrap items-center justify-between gap-3 hover:border-l-[#0095EB] hover:bg-[#E6F4FD]/45 transition"
+                    >
+                      <div className="space-y-1">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="font-mono text-sm font-bold text-[#0B1C26]">
+                            NF {nf.numeroNf}
+                          </span>
+                          <NfStatusBadge status={nf.status} />
+                          <PrazoBadge cor={prazo.cor} label={prazo.label} />
+                        </div>
+                        <p className="text-xs text-[#64748B]">
+                          {nf.emitenteNomeFantasia || nf.emitenteRazaoSocial} →{" "}
+                          <strong className="text-[#0B1C26]">
+                            {nf.destinatarioNome}
+                          </strong>{" "}
+                          ({nf.destinatarioCidade}/{nf.destinatarioUf})
+                        </p>
+                      </div>
+                      <span className="inline-flex items-center gap-1 rounded-lg bg-[#E6F4FD] px-2.5 py-1 text-xs font-semibold text-[#007AC2]">
+                        <Eye className="h-3.5 w-3.5" />
+                        <span>Ver saída & volumes →</span>
+                      </span>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          )}
       </div>
+
+      <NfDetailsDrawer
+        nf={selectedNf}
+        volumes={selectedNfVolumes}
+        entradaSessao={selectedEntradaSessao}
+        saidaSessao={selectedSaidaSessao}
+        bipagens={state.bipagens}
+        registroEnviado={selectedRegistroEnviado}
+        usuarios={state.usuarios}
+        searchQuery={query}
+        canEditDeadlineOrBox={canEditDeadlineOrBox}
+        onClose={() => setSelectedNfId(null)}
+        onEditDeadlineOrBox={openDeadlineEditor}
+      />
     </AppShell>
   );
 }
