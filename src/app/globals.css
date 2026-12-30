@@ -1,0 +1,54 @@
+@import "tailwindcss";
+
+:root {
+  --ds-primary: #0095eb;
+  --ds-primary-hover: #007ac2;
+  --ds-secondary: #0b1c26;
+  --ds-surface-dark: #132a38;
+  --ds-sky: #e6f4fd;
+  --ds-cyan: #00b4d8;
+  --ds-amber: #f59e0b;
+  --ds-amber-bg: #fef3c7;
+  --ds-red: #ef4444;
+  --ds-red-bg: #fee2e2;
+  --ds-emerald: #10b981;
+  --ds-emerald-bg: #d1fae5;
+  --ds-bg: #f4f7f9;
+  --ds-card: #ffffff;
+  --ds-border: #e2e8f0;
+  --ds-muted: #64748b;
+}
+
+@layer base {
+  html {
+    font-family: Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    background-color: var(--ds-bg);
+    color: var(--ds-secondary);
+    -webkit-tap-highlight-color: transparent;
+  }
+
+  body {
+    background-color: var(--ds-bg);
+    color: var(--ds-secondary);
+  }
+
+  .font-mono {
+    font-family: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+    font-variant-numeric: tabular-nums;
+  }
+}
+
+@keyframes ds-ripple {
+  0% {
+    transform: scale(0.75);
+    opacity: 0.45;
+  }
+  100% {
+    transform: scale(1.65);
+    opacity: 0;
+  }
+}
+
+.animate-ds-ripple {
+  animation: ds-ripple 0.45s ease-out forwards;
+}

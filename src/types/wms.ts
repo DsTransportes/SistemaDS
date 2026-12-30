@@ -1,0 +1,247 @@
+export type PerfilUsuario = "ADMIN" | "AUTORIZADO_GESTAO" | "CONFERENTE";
+
+export type TipoOperacao = "ENTRADA" | "SAIDA";
+
+export type StatusSessao =
+  | "ABERTA"
+  | "EM_CONFERENCIA"
+  | "FINALIZADA"
+  | "FINALIZADA_COM_DIVERGENCIA";
+
+export type StatusNF =
+  | "AGUARDANDO_INICIO"
+  | "EM_CONFERENCIA"
+  | "CONFERIDA"
+  | "DIVERGENTE"
+  | "ARMAZENADA"
+  | "AUTORIZADA_PARA_ENVIO"
+  | "ENVIADA";
+
+export type OrigemDadosNF =
+  | "CONSULTA_SEFAZ"
+  | "PENDENTE_CONSULTA"
+  | "FALLBACK_MANUAL_CAMERA";
+
+export type CorPrazo = "VERMELHO" | "AMARELO" | "VERDE" | "SEM_PRAZO";
+
+export type CategoriaAuditoria =
+  | "USUARIOS"
+  | "PRAZOS"
+  | "BIPAGEM_ANTIFRAUDE"
+  | "OPERACAO"
+  | "ACESSO";
+
+export type MetodoLeitura = "CAMERA" | "OCR_IMAGEM" | "TESTE_SIMULADO";
+
+export interface Usuario {
+  id: string;
+  nome: string;
+  email: string;
+  perfil: PerfilUsuario;
+  codigoPessoal: string; // Ex.: CONF-4829, ADM-0001
+  ativo: boolean;
+  passwordHash: string; // PBKDF2/SHA256 hash no protótipo; Supabase Auth em prod
+  inativadoEm?: string | null;
+  inativadoPor?: string | null;
+  ultimoLoginEm?: string | null;
+  criadoPor?: string | null;
+  criadoEm: string;
+  atualizadoEm: string;
+}
+
+export interface AuxiliarSessao {
+  usuarioId: string;
+  nome: string;
+  codigoPessoal: string;
+  adicionadoEm: string;
+  adicionadoPor: string;
+}
+
+export interface SessaoConferencia {
+  id: string;
+  codigoSessao: string;
+  tipoOperacao: TipoOperacao;
+  motoristaNome: string;
+  placaVeiculo: string;
+  conferentePrincipalId: string;
+  conferentePrincipalNome: string;
+  conferentePrincipalCodigo: string;
+  auxiliares: AuxiliarSessao[];
+  status: StatusSessao;
+  dataHoraAbertura: string;
+  dataHoraInicio?: string | null;
+  dataHoraFim?: string | null;
+  observacoesDivergencia?: string | null;
+  divergenciaConfirmadaPor?: string | null;
+  divergenciaConfirmadaEm?: string | null;
+  ativo: boolean;
+}
+
+export interface VolumeNF {
+  id: string;
+  notaFiscalId: string;
+  numeroSequencial: number;
+  codigoBarras: string;
+  descricaoEtiqueta?: string;
+  conferidoEntrada: boolean;
+  conferidoEntradaEm?: string | null;
+  conferidoEntradaPorId?: string | null;
+  conferidoEntradaPorNome?: string | null;
+  conferidoEntradaCodigo?: string | null;
+  conferidoSaida: boolean;
+  conferidoSaidaEm?: string | null;
+  conferidoSaidaPorId?: string | null;
+  conferidoSaidaPorNome?: string | null;
+  conferidoSaidaCodigo?: string | null;
+  ativo: boolean;
+}
+
+export interface NotaFiscal {
+  id: string;
+  chaveAcesso: string; // 44 dígitos
+  numeroNf: string;
+  serie: string;
+  ufEmitente: string;
+  aammEmissao: string;
+  emitenteRazaoSocial: string;
+  emitenteNomeFantasia?: string | null;
+  emitenteCnpj: string;
+  destinatarioNome: string;
+  destinatarioDocumento: string;
+  destinatarioCidade: string;
+  destinatarioUf: string;
+  origemDados: OrigemDadosNF;
+  sessaoEntradaId?: string | null;
+  sessaoSaidaId?: string | null;
+  motoristaEntrada?: string | null;
+  placaEntrada?: string | null;
+  conferenteEntradaResumo?: string | null;
+  quantidadeVolumesEsperada: number;
+  quantidadeVolumesConferidaEntrada: number;
+  quantidadeVolumesConferidaSaida: number;
+  status: StatusNF;
+  divergenciaObservacao?: string | null;
+  recebidoAdmPor?: string | null;
+  recebidoAdmEm?: string | null;
+  localizacaoArmazem?: string | null; // Rua / Box opcional
+  dataLimiteEntrega?: string | null; // YYYY-MM-DD
+  autorizadaEnvioPor?: string | null;
+  autorizadaEnvioEm?: string | null;
+  enviadaEm?: string | null;
+  ativo: boolean;
+  criadoEm: string;
+  atualizadoEm: string;
+}
+
+export interface Bipagem {
+  id: string;
+  sessaoId: string;
+  notaFiscalId: string;
+  numeroNf: string;
+  volumeId: string;
+  codigoBarrasLido: string;
+  tipoOperacao: TipoOperacao;
+  conferenteId: string;
+  conferenteNome: string;
+  conferenteCodigo: string;
+  metodoLeitura: MetodoLeitura;
+  bipadoEm: string;
+  estornado: boolean;
+}
+
+export interface RegistroEnviado {
+  id: string;
+  notaFiscalId: string;
+  chaveAcesso: string;
+  numeroNf: string;
+  emitenteRazaoSocial: string;
+  emitenteNomeFantasia?: string | null;
+  emitenteCnpj: string;
+  destinatarioNome: string;
+  destinatarioDocumento: string;
+  cidadeUfDestino: string;
+  quantidadeVolumes: number;
+  motoristaEntrada: string;
+  placaEntrada: string;
+  conferenteEntradaSnapshot: string;
+  dataEntrada: string;
+  localizacaoArmazem?: string | null;
+  dataArmazenamento?: string | null;
+  dataLimiteEntrega?: string | null;
+  motoristaSaida: string;
+  placaSaida: string;
+  conferenteSaidaId: string;
+  conferenteSaidaSnapshot: string;
+  autorizadoPorSnapshot: string;
+  dataSaida: string;
+}
+
+export interface AuditoriaLog {
+  id: string;
+  categoria: CategoriaAuditoria;
+  acao: string;
+  tabelaAfetada: string;
+  registroId?: string | null;
+  atorId?: string | null;
+  atorNome: string;
+  atorCodigo?: string | null;
+  atorPerfil?: string | null;
+  detalhes: string;
+  dadosAnteriores?: Record<string, unknown> | null;
+  dadosNovos?: Record<string, unknown> | null;
+  criadoEm: string;
+}
+
+export interface NFeParsedData {
+  chaveAcesso: string;
+  validaDigito: boolean;
+  ufEmitente: string;
+  aammEmissao: string;
+  emitenteCnpj: string;
+  modelo: string;
+  serie: string;
+  numeroNf: string;
+  emitenteRazaoSocial: string;
+  emitenteNomeFantasia?: string | null;
+  destinatarioNome: string;
+  destinatarioDocumento: string;
+  destinatarioCidade: string;
+  destinatarioUf: string;
+  quantidadeVolumesEsperada: number;
+  codigosVolumes: string[];
+  origemDados: OrigemDadosNF;
+}
+
+export interface PrazoInfo {
+  cor: CorPrazo;
+  diasRestantes: number | null;
+  label: string;
+}
+
+export interface ScanResult {
+  ok: boolean;
+  code:
+    | "SCANNED"
+    | "DUPLICATE_SCAN"
+    | "VOLUME_NOT_IN_SESSION"
+    | "UNAUTHORIZED"
+    | "SESSION_NOT_FOUND"
+    | "INVALID_STATE";
+  message: string;
+  notaFiscal?: NotaFiscal;
+  volume?: VolumeNF;
+  nfCompleta?: boolean;
+  bipagem?: Bipagem;
+}
+
+export interface WmsStoreState {
+  version: number;
+  usuarios: Usuario[];
+  sessoes: SessaoConferencia[];
+  notasFiscais: NotaFiscal[];
+  volumes: VolumeNF[];
+  bipagens: Bipagem[];
+  registrosEnviados: RegistroEnviado[];
+  auditoriaLogs: AuditoriaLog[];
+  alertasModalAckSessionId?: string | null;
+}

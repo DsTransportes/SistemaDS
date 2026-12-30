@@ -1,0 +1,490 @@
+"use client";
+
+import React, { useEffect } from "react";
+import Link from "next/link";
+import { usePathname, useRouter } from "next/navigation";
+import { motion } from "framer-motion";
+import {
+  Activity,
+  AlertTriangle,
+  ArchiveRestore,
+  BellRing,
+  Boxes,
+  ChevronLeft,
+  FileClock,
+  Home,
+  LogOut,
+  Menu,
+  PackageCheck,
+  PackagePlus,
+  Send,
+  ShieldCheck,
+  Truck,
+  Users,
+  X,
+} from "lucide-react";
+import { AdminAlertsModal } from "@/components/modals/AdminAlertsModal";
+import { useWms } from "@/components/providers/WmsProvider";
+import { BrandLogo } from "@/components/ui/BrandLogo";
+import { SwipeBackHandler } from "@/components/ux/SwipeBackHandler";
+import { TactileButton, triggerHapticTap } from "@/components/ux/TactileButton";
+import { SkeletonCard } from "@/components/ux/LaborIllusionProgress";
+import { computePrazoInfo } from "@/lib/nfe-parser";
+import { isAdminRole } from "@/lib/wms-engine";
+
+interface AppShellProps {
+  children: React.ReactNode;
+  requiredArea: "ADMIN" | "CONFERENTE";
+  title: string;
+  subtitle?: string;
+}
+
+export function AppShell({
+  children,
+  requiredArea,
+  title,
+  subtitle,
+}: AppShellProps) {
+  const router = useRouter();
+  const pathname = usePathname();
+  const {
+    ready,
+    dataMode,
+    state,
+    currentUser,
+    logout,
+    setShowLoginAlertsModal,
+  } = useWms();
+  const [mobileMenuOpen, setMobileMenuOpen] = React.useState(false);
+
+  const userIsAdmin = isAdminRole(currentUser?.perfil);
+
+  useEffect(() => {
+    if (!ready) return;
+    if (!currentUser) {
+      router.replace("/login");
+      return;
+    }
+    if (requiredArea === "ADMIN" && !userIsAdmin) {
+      router.replace("/conferente");
+    }
+  }, [ready, currentUser, requiredArea, userIsAdmin, router]);
+
+  if (!ready || !currentUser || (requiredArea === "ADMIN" && !userIsAdmin)) {
+    return (
+      <div className="min-h-screen bg-[#0B1C26] p-6 flex flex-col items-center justify-center gap-6">
+        <BrandLogo size="lg" />
+        <div className="w-full max-w-md space-y-3">
+          <SkeletonCard lines={2} />
+          <p className="text-center text-xs font-medium text-[#E6F4FD]">
+            Validando credenciais e barreiras de segurança...
+          </p>
+        </div>
+      </div>
+    );
+  }
+
+  const activeSessionsCount = state.sessoes.filter(
+    (s) => s.status === "EM_CONFERENCIA" || s.status === "ABERTA"
+  ).length;
+  const pendingReceivingCount = state.notasFiscais.filter(
+    (n) => n.status === "CONFERIDA" || n.status === "DIVERGENTE"
+  ).length;
+  const urgentAlertsCount = state.notasFiscais.filter((n) => {
+    if (
+      !["CONFERIDA", "DIVERGENTE", "ARMAZENADA", "AUTORIZADA_PARA_ENVIO"].includes(
+        n.status
+      )
+    )
+      return false;
+    const p = computePrazoInfo(n.dataLimiteEntrega);
+    return p.cor === "VERMELHO" || p.cor === "AMARELO" || p.cor === "SEM_PRAZO";
+  }).length;
+
+  const adminNav = [
+    {
+      href: "/admin/monitoramento",
+      label: "Monitoramento ao Vivo",
+      shortLabel: "Resumo",
+      icon: Activity,
+      badge: activeSessionsCount || undefined,
+      badgeTone: "bg-[#0095EB] text-white",
+    },
+    {
+      href: "/admin/estoque",
+      label: "Estoque & Rastreio",
+      shortLabel: "Estoque",
+      icon: Boxes,
+    },
+    {
+      href: "/admin/alertas",
+      label: "Alertas de Prazo",
+      shortLabel: "Alertas",
+      icon: BellRing,
+      badge: urgentAlertsCount || undefined,
+      badgeTone: "bg-[#EF4444] text-white",
+    },
+    {
+      href: "/admin/recebimento",
+      label: "Recebimento & Prazos",
+      shortLabel: "Receber",
+      icon: ArchiveRestore,
+      badge: pendingReceivingCount || undefined,
+      badgeTone: "bg-[#00B4D8] text-[#0B1C26]",
+    },
+    {
+      href: "/admin/enviados",
+      label: "Enviados & Exportar",
+      shortLabel: "Enviados",
+      icon: Send,
+    },
+    {
+      href: "/admin/usuarios",
+      label: "Conferentes & Acessos",
+      shortLabel: "Acessos",
+      icon: Users,
+    },
+    {
+      href: "/admin/auditoria",
+      label: "Logs de Auditoria",
+      shortLabel: "Auditoria",
+      icon: FileClock,
+    },
+  ];
+
+  // Layout Mobile-First PWA para o Galpão (CONFERENTE)
+  if (requiredArea === "CONFERENTE") {
+    const isSubRoute = pathname !== "/conferente";
+    const navItems = [
+      {
+        href: "/conferente",
+        label: "Início",
+        icon: Home,
+        active: pathname === "/conferente",
+      },
+      {
+        href: "/conferente/entrada/nova",
+        label: "Entrada",
+        icon: PackagePlus,
+        active: pathname.startsWith("/conferente/entrada"),
+      },
+      {
+        href: "/conferente/saida",
+        label: "Saída",
+        icon: PackageCheck,
+        active: pathname.startsWith("/conferente/saida"),
+      },
+    ];
+
+    return (
+      <div className="flex min-h-screen flex-col bg-[#F4F7F9] pb-20">
+        <header className="sticky top-0 z-30 border-b border-white/10 bg-[#0B1C26] px-4 py-2.5 text-white shadow-sm">
+          <div className="mx-auto flex max-w-3xl items-center justify-between gap-2">
+            <div className="flex items-center gap-2 min-w-0">
+              {isSubRoute && (
+                <TactileButton
+                  type="button"
+                  onClick={() => router.back()}
+                  aria-label="Voltar"
+                  className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-[#132A38] text-[#E6F4FD] hover:bg-[#0095EB] hover:text-white"
+                >
+                  <ChevronLeft className="h-5 w-5" />
+                </TactileButton>
+              )}
+              <Link href="/conferente" className="flex items-center gap-2.5 min-w-0">
+                <BrandLogo size="sm" />
+                <div className="min-w-0">
+                  <div className="flex items-center gap-1.5 text-[11px]">
+                    <span className="font-mono font-bold text-[#00B4D8]">
+                      {currentUser.codigoPessoal}
+                    </span>
+                    <span className="text-slate-500">•</span>
+                    <span className="truncate text-slate-200 font-medium">
+                      {currentUser.nome}
+                    </span>
+                  </div>
+                </div>
+              </Link>
+            </div>
+
+            <div className="flex items-center gap-2 shrink-0">
+              {userIsAdmin && (
+                <Link
+                  href="/admin/monitoramento"
+                  className="rounded-xl border border-[#0095EB]/40 bg-[#132A38] px-2.5 py-1.5 text-xs font-semibold text-[#E6F4FD] hover:bg-[#0095EB] hover:text-white transition"
+                >
+                  Painel ADM
+                </Link>
+              )}
+              <TactileButton
+                type="button"
+                onClick={async () => {
+                  await logout();
+                  router.push("/login");
+                }}
+                className="inline-flex h-9 items-center gap-1 rounded-xl border border-white/15 bg-[#132A38] px-2.5 text-xs font-medium text-slate-200 hover:bg-white/10"
+              >
+                <LogOut className="h-3.5 w-3.5" />
+                <span className="hidden sm:inline">Sair</span>
+              </TactileButton>
+            </div>
+          </div>
+        </header>
+
+        <main className="mx-auto w-full max-w-3xl flex-1 px-3 py-4 sm:px-5">
+          <SwipeBackHandler fallbackHref="/conferente">
+            <div className="mb-4">
+              <h1 className="text-lg sm:text-xl font-bold text-[#0B1C26]">
+                {title}
+              </h1>
+              {subtitle && (
+                <p className="text-xs sm:text-sm text-[#64748B] mt-0.5">
+                  {subtitle}
+                </p>
+              )}
+            </div>
+            {children}
+          </SwipeBackHandler>
+        </main>
+
+        {/* Bottom Navigation com animação elástica ao toque */}
+        <nav className="fixed inset-x-0 bottom-0 z-30 border-t border-[#E2E8F0] bg-white/95 backdrop-blur-md shadow-[0_-4px_16px_rgba(11,28,38,0.08)]">
+          <div className="mx-auto grid max-w-3xl grid-cols-3">
+            {navItems.map((item) => {
+              const Icon = item.icon;
+              return (
+                <Link
+                  key={item.href}
+                  href={item.href}
+                  onClick={() => triggerHapticTap(12)}
+                  className={`relative flex flex-col items-center justify-center gap-1 py-2.5 text-[11px] font-semibold transition-colors ${
+                    item.active
+                      ? "text-[#0095EB]"
+                      : "text-[#64748B] hover:text-[#0B1C26]"
+                  }`}
+                >
+                  {item.active && (
+                    <motion.span
+                      layoutId="conferente-bottom-pill"
+                      transition={{ type: "spring", stiffness: 450, damping: 32 }}
+                      className="absolute top-0 h-0.5 w-12 rounded-full bg-[#0095EB]"
+                    />
+                  )}
+                  <motion.div whileTap={{ scale: 0.85 }}>
+                    <Icon className="h-5 w-5" />
+                  </motion.div>
+                  <span>{item.label}</span>
+                </Link>
+              );
+            })}
+          </div>
+        </nav>
+      </div>
+    );
+  }
+
+  // Layout Desktop + Responsivo para Escritório (ADMIN / AUTORIZADO_GESTAO)
+  return (
+    <div className="flex min-h-screen bg-[#F4F7F9]">
+      <AdminAlertsModal />
+
+      {/* Sidebar Desktop #0B1C26 */}
+      <aside className="hidden lg:flex lg:w-72 lg:flex-col lg:border-r lg:border-white/10 lg:bg-[#0B1C26] lg:text-white">
+        <div className="border-b border-white/10 px-5 py-4">
+          <BrandLogo size="md" subtitle="Escritório & Gestão" />
+        </div>
+
+        <nav className="flex-1 space-y-1 p-3">
+          {adminNav.map((item) => {
+            const Icon = item.icon;
+            const active = pathname === item.href;
+            return (
+              <Link
+                key={item.href}
+                href={item.href}
+                onClick={() => triggerHapticTap(10)}
+                className={`relative flex items-center justify-between rounded-xl px-3.5 py-2.5 text-sm font-medium transition ${
+                  active
+                    ? "bg-[#0095EB] text-white font-bold shadow-[0_4px_14px_rgba(0,149,235,0.35)]"
+                    : "text-slate-300 hover:bg-[#132A38] hover:text-white"
+                }`}
+              >
+                <span className="flex items-center gap-2.5">
+                  <Icon className="h-4 w-4 shrink-0" />
+                  <span>{item.label}</span>
+                </span>
+                {item.badge !== undefined && (
+                  <span
+                    className={`rounded-full px-2 py-0.5 text-[11px] font-bold ${
+                      active ? "bg-[#0B1C26] text-[#E6F4FD]" : item.badgeTone
+                    }`}
+                  >
+                    {item.badge}
+                  </span>
+                )}
+              </Link>
+            );
+          })}
+
+          <div className="pt-4 mt-4 border-t border-white/10">
+            <Link
+              href="/conferente"
+              className="flex items-center gap-2.5 rounded-xl px-3.5 py-2.5 text-xs font-semibold text-[#E6F4FD] bg-[#132A38]/80 hover:bg-[#132A38] transition"
+            >
+              <Truck className="h-4 w-4 text-[#00B4D8]" />
+              <span>Alternar p/ Visão Galpão (PWA)</span>
+            </Link>
+          </div>
+        </nav>
+
+        <div className="border-t border-white/10 p-4 space-y-3">
+          <div className="rounded-xl bg-[#132A38] p-3 text-xs border border-white/10">
+            <div className="flex items-center gap-1.5 font-semibold text-[#10B981]">
+              <ShieldCheck className="h-3.5 w-3.5" />
+              <span>
+                {dataMode === "supabase" ? "Supabase RLS Ativo" : "Protótipo Isolado"}
+              </span>
+            </div>
+            <p className="mt-1 font-semibold text-white truncate">
+              {currentUser.nome}
+            </p>
+            <p className="text-[11px] text-slate-300 font-mono">
+              {currentUser.perfil} • {currentUser.codigoPessoal}
+            </p>
+          </div>
+
+          <TactileButton
+            type="button"
+            onClick={async () => {
+              await logout();
+              router.push("/login");
+            }}
+            className="flex w-full items-center justify-center gap-2 rounded-xl border border-white/15 bg-[#132A38] py-2.5 text-xs font-semibold text-slate-200 hover:bg-white/10"
+          >
+            <LogOut className="h-4 w-4" />
+            <span>Encerrar Sessão</span>
+          </TactileButton>
+        </div>
+      </aside>
+
+      {/* Conteúdo Principal */}
+      <div className="flex flex-1 flex-col min-w-0">
+        <header className="sticky top-0 z-30 border-b border-[#E2E8F0] bg-white">
+          <div className="flex items-center justify-between gap-3 px-4 py-3 sm:px-6">
+            <div className="flex items-center gap-3 min-w-0">
+              <TactileButton
+                type="button"
+                onClick={() => setMobileMenuOpen((v) => !v)}
+                className="rounded-xl border border-[#E2E8F0] p-2 text-[#0B1C26] lg:hidden"
+                aria-label="Abrir menu"
+              >
+                {mobileMenuOpen ? (
+                  <X className="h-5 w-5" />
+                ) : (
+                  <Menu className="h-5 w-5" />
+                )}
+              </TactileButton>
+
+              <div className="lg:hidden">
+                <BrandLogo size="sm" framed={false} />
+              </div>
+
+              <div className="min-w-0">
+                <h1 className="truncate text-base sm:text-xl font-bold text-[#0B1C26]">
+                  {title}
+                </h1>
+                {subtitle && (
+                  <p className="truncate text-xs text-[#64748B]">{subtitle}</p>
+                )}
+              </div>
+            </div>
+
+            <TactileButton
+              type="button"
+              onClick={() => setShowLoginAlertsModal(true)}
+              className="inline-flex items-center gap-1.5 rounded-xl border border-[#EF4444]/30 bg-[#FEE2E2] px-3 py-1.5 text-xs font-bold text-[#991B1B] hover:bg-[#FEE2E2]/80"
+            >
+              <AlertTriangle className="h-3.5 w-3.5 text-[#EF4444]" />
+              <span className="hidden sm:inline">Alertas</span>
+              <span className="rounded-full bg-[#EF4444] px-1.5 py-0.5 text-[10px] font-bold text-white">
+                {urgentAlertsCount}
+              </span>
+            </TactileButton>
+          </div>
+
+          {/* Barra horizontal deslizável entre abas ADM no mobile/tablet */}
+          <div className="flex items-center gap-1 overflow-x-auto border-t border-[#E2E8F0] bg-[#F4F7F9] px-3 py-1.5 lg:hidden">
+            {adminNav.slice(0, 5).map((item) => {
+              const active = pathname === item.href;
+              return (
+                <Link
+                  key={item.href}
+                  href={item.href}
+                  onClick={() => triggerHapticTap(10)}
+                  className={`relative shrink-0 rounded-lg px-3 py-1.5 text-xs font-semibold transition ${
+                    active
+                      ? "bg-[#E6F4FD] text-[#007AC2] ring-1 ring-[#0095EB]/30"
+                      : "text-[#64748B]"
+                  }`}
+                >
+                  {item.shortLabel}
+                </Link>
+              );
+            })}
+          </div>
+        </header>
+
+        {/* Menu Mobile Drawer ADM */}
+        {mobileMenuOpen && (
+          <div className="border-b border-white/10 bg-[#0B1C26] p-3 text-white lg:hidden">
+            <div className="grid grid-cols-1 gap-1">
+              {adminNav.map((item) => {
+                const Icon = item.icon;
+                const active = pathname === item.href;
+                return (
+                  <Link
+                    key={item.href}
+                    href={item.href}
+                    onClick={() => setMobileMenuOpen(false)}
+                    className={`flex items-center justify-between rounded-xl px-3 py-2 text-sm font-medium ${
+                      active
+                        ? "bg-[#0095EB] text-white font-bold"
+                        : "text-slate-200 hover:bg-[#132A38]"
+                    }`}
+                  >
+                    <span className="flex items-center gap-2">
+                      <Icon className="h-4 w-4" />
+                      {item.label}
+                    </span>
+                    {item.badge !== undefined && (
+                      <span className="rounded-full bg-[#132A38] px-2 py-0.5 text-xs">
+                        {item.badge}
+                      </span>
+                    )}
+                  </Link>
+                );
+              })}
+              <button
+                type="button"
+                onClick={() => {
+                  logout();
+                  router.push("/login");
+                }}
+                className="mt-2 flex items-center gap-2 rounded-xl bg-[#132A38] px-3 py-2 text-xs font-semibold text-[#EF4444]"
+              >
+                <LogOut className="h-4 w-4" />
+                Sair ({currentUser.nome})
+              </button>
+            </div>
+          </div>
+        )}
+
+        <main className="flex-1 p-4 sm:p-6">
+          <SwipeBackHandler fallbackHref="/admin/monitoramento">
+            {children}
+          </SwipeBackHandler>
+        </main>
+      </div>
+    </div>
+  );
+}

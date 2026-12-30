@@ -1,0 +1,17 @@
+-- ==============================================================================
+-- DS Transportes — WMS (ds-transportes-wms)
+-- Script opcional de dados iniciais (após criar usuários no Supabase Auth)
+-- ==============================================================================
+-- Substitua os UUIDs de auth_user_id pelos IDs reais gerados em Authentication -> Users
+-- no projeto Supabase exclusivo `ds-transportes-wms`.
+
+-- Exemplo de bootstrap do primeiro ADMIN:
+-- INSERT INTO ds_transportes_wms.usuarios (auth_user_id, nome, email, perfil, codigo_pessoal, ativo)
+-- VALUES (
+--   '00000000-0000-0000-0000-000000000000',
+--   'Diretoria DS Transportes',
+--   'diretoria@dstransportes.com.br',
+--   'ADMIN',
+--   'ADM-0001',
+--   true
+-- );

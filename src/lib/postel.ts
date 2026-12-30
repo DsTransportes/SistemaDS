@@ -1,0 +1,69 @@
+// Lei de Postel: "Seja liberal no que aceita e rigoroso no que envia."
+
+const LOWERCASE_CONNECTORS = new Set(["da", "de", "do", "das", "dos", "e"]);
+
+/**
+ * Normaliza placas de veículos aceitando com ou sem hífen, espaços e minúsculas.
+ * Ex.: "abc 1d23" -> "ABC1D23", "abc-1234" -> "ABC1234"
+ */
+export function normalizePlatePostel(input: string): string {
+  return input.toUpperCase().replace(/[^A-Z0-9]/g, "");
+}
+
+/**
+ * Normaliza nome do motorista removendo espaços duplos e ajustando para Title Case.
+ * Ex.: "  joão   da  SILVA  " -> "João da Silva"
+ */
+export function normalizeDriverNamePostel(input: string): string {
+  const collapsed = input.trim().replace(/\s+/g, " ");
+  if (!collapsed) return "";
+  return collapsed
+    .split(" ")
+    .map((word, index) => {
+      const lower = word.toLowerCase();
+      if (index > 0 && LOWERCASE_CONNECTORS.has(lower)) {
+        return lower;
+      }
+      return lower.charAt(0).toUpperCase() + lower.slice(1);
+    })
+    .join(" ");
+}
+
+/**
+ * Limpa espaços invisíveis, quebras de linha e caracteres estranhos gerados por
+ * leitores USB/câmera/OCR antes da validação rigorosa.
+ */
+export function sanitizeBarcodeOrKeyPostel(input: string): string {
+  return input
+    .replace(/[\u200B-\u200D\uFEFF\u00A0]/g, "")
+    .replace(/[\r\n\t]+/g, "")
+    .trim();
+}
+
+/**
+ * Normaliza texto para pesquisa global ignorando acentos, pontos, traços e barras.
+ * Ex.: "12.345.678/0001-90" -> "12345678000190", "São Paulo" -> "sao paulo"
+ */
+export function normalizeSearchTextPostel(input: string): string {
+  return input
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .toLowerCase()
+    .replace(/[.\-\/,_]+/g, "")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+/**
+ * Verifica se o texto alvo corresponde à query aplicando a Lei de Postel
+ * (também compara versão sem espaços para códigos/CNPJs colados).
+ */
+export function matchesPostelSearch(haystack: string, query: string): boolean {
+  const q = normalizeSearchTextPostel(query);
+  if (!q) return true;
+  const h = normalizeSearchTextPostel(haystack);
+  if (h.includes(q)) return true;
+  const qCompact = q.replace(/\s+/g, "");
+  const hCompact = h.replace(/\s+/g, "");
+  return hCompact.includes(qCompact);
+}

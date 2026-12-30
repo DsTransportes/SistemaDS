@@ -1,0 +1,275 @@
+import type {
+  AuditoriaLog,
+  AuxiliarSessao,
+  Bipagem,
+  NotaFiscal,
+  PerfilUsuario,
+  RegistroEnviado,
+  SessaoConferencia,
+  Usuario,
+  VolumeNF,
+} from "@/types/wms";
+
+export function mapUsuarioRow(row: Record<string, unknown>): Usuario {
+  return {
+    id: String(row.id),
+    nome: String(row.nome ?? ""),
+    email: String(row.email ?? ""),
+    perfil: row.perfil as PerfilUsuario,
+    codigoPessoal: String(row.codigo_pessoal ?? ""),
+    ativo: Boolean(row.ativo),
+    passwordHash: "supabase_managed",
+    inativadoEm: row.inativado_em ? String(row.inativado_em) : null,
+    inativadoPor: row.inativado_por ? String(row.inativado_por) : null,
+    ultimoLoginEm: row.ultimo_login_em ? String(row.ultimo_login_em) : null,
+    criadoPor: row.criado_por ? String(row.criado_por) : null,
+    criadoEm: String(row.criado_em ?? new Date().toISOString()),
+    atualizadoEm: String(row.atualizado_em ?? new Date().toISOString()),
+  };
+}
+
+export function mapSessaoRow(
+  row: Record<string, unknown>,
+  auxRows: Record<string, unknown>[]
+): SessaoConferencia {
+  const auxiliares: AuxiliarSessao[] = auxRows
+    .filter((a) => String(a.sessao_id) === String(row.id) && a.ativo !== false)
+    .map((a) => ({
+      usuarioId: String(a.usuario_id),
+      nome: String(a.nome_snapshot ?? ""),
+      codigoPessoal: String(a.codigo_pessoal_snapshot ?? ""),
+      adicionadoEm: String(a.adicionado_em ?? ""),
+      adicionadoPor: String(a.adicionado_por ?? ""),
+    }));
+
+  return {
+    id: String(row.id),
+    codigoSessao: String(row.codigo_sessao),
+    tipoOperacao: row.tipo_operacao as SessaoConferencia["tipoOperacao"],
+    motoristaNome: String(row.motorista_nome ?? ""),
+    placaVeiculo: String(row.placa_veiculo ?? ""),
+    conferentePrincipalId: String(row.conferente_principal_id),
+    conferentePrincipalNome: String(row.conferente_principal_nome ?? ""),
+    conferentePrincipalCodigo: String(row.conferente_principal_codigo ?? ""),
+    auxiliares,
+    status: row.status as SessaoConferencia["status"],
+    dataHoraAbertura: String(row.data_hora_abertura ?? ""),
+    dataHoraInicio: row.data_hora_inicio ? String(row.data_hora_inicio) : null,
+    dataHoraFim: row.data_hora_fim ? String(row.data_hora_fim) : null,
+    observacoesDivergencia: row.observacoes_divergencia
+      ? String(row.observacoes_divergencia)
+      : null,
+    divergenciaConfirmadaPor: row.divergencia_confirmada_por
+      ? String(row.divergencia_confirmada_por)
+      : null,
+    divergenciaConfirmadaEm: row.divergencia_confirmada_em
+      ? String(row.divergencia_confirmada_em)
+      : null,
+    ativo: row.ativo !== false,
+  };
+}
+
+export function mapNotaFiscalRow(
+  row: Record<string, unknown>,
+  sessoesById: Map<string, SessaoConferencia>,
+  usersById: Map<string, Usuario>
+): NotaFiscal {
+  const sessaoEnt = row.sessao_entrada_id
+    ? sessoesById.get(String(row.sessao_entrada_id))
+    : undefined;
+  const recUser = row.recebido_adm_por
+    ? usersById.get(String(row.recebido_adm_por))
+    : undefined;
+  const authUser = row.autorizada_envio_por
+    ? usersById.get(String(row.autorizada_envio_por))
+    : undefined;
+
+  return {
+    id: String(row.id),
+    chaveAcesso: String(row.chave_acesso),
+    numeroNf: String(row.numero_nf),
+    serie: String(row.serie),
+    ufEmitente: String(row.uf_emitente ?? ""),
+    aammEmissao: String(row.aamm_emissao ?? ""),
+    emitenteRazaoSocial: String(row.emitente_razao_social ?? ""),
+    emitenteNomeFantasia: row.emitente_nome_fantasia
+      ? String(row.emitente_nome_fantasia)
+      : null,
+    emitenteCnpj: String(row.emitente_cnpj ?? ""),
+    destinatarioNome: String(row.destinatario_nome ?? ""),
+    destinatarioDocumento: String(row.destinatario_documento ?? ""),
+    destinatarioCidade: String(row.destinatario_cidade ?? ""),
+    destinatarioUf: String(row.destinatario_uf ?? ""),
+    origemDados: row.origem_dados as NotaFiscal["origemDados"],
+    sessaoEntradaId: row.sessao_entrada_id ? String(row.sessao_entrada_id) : null,
+    sessaoSaidaId: row.sessao_saida_id ? String(row.sessao_saida_id) : null,
+    motoristaEntrada: sessaoEnt?.motoristaNome ?? null,
+    placaEntrada: sessaoEnt?.placaVeiculo ?? null,
+    conferenteEntradaResumo: sessaoEnt
+      ? `${sessaoEnt.conferentePrincipalNome} (${sessaoEnt.conferentePrincipalCodigo})`
+      : null,
+    quantidadeVolumesEsperada: Number(row.quantidade_volumes_esperada ?? 0),
+    quantidadeVolumesConferidaEntrada: Number(
+      row.quantidade_volumes_conferida_entrada ?? 0
+    ),
+    quantidadeVolumesConferidaSaida: Number(
+      row.quantidade_volumes_conferida_saida ?? 0
+    ),
+    status: row.status as NotaFiscal["status"],
+    divergenciaObservacao: row.divergencia_observacao
+      ? String(row.divergencia_observacao)
+      : null,
+    recebidoAdmPor: recUser
+      ? recUser.nome
+      : row.recebido_adm_por
+      ? String(row.recebido_adm_por)
+      : null,
+    recebidoAdmEm: row.recebido_adm_em ? String(row.recebido_adm_em) : null,
+    localizacaoArmazem: row.localizacao_armazem
+      ? String(row.localizacao_armazem)
+      : null,
+    dataLimiteEntrega: row.data_limite_entrega
+      ? String(row.data_limite_entrega)
+      : null,
+    autorizadaEnvioPor: authUser
+      ? `${authUser.nome} (${authUser.codigoPessoal})`
+      : row.autorizada_envio_por
+      ? String(row.autorizada_envio_por)
+      : null,
+    autorizadaEnvioEm: row.autorizada_envio_em
+      ? String(row.autorizada_envio_em)
+      : null,
+    enviadaEm: row.enviada_em ? String(row.enviada_em) : null,
+    ativo: row.ativo !== false,
+    criadoEm: String(row.criado_em ?? ""),
+    atualizadoEm: String(row.atualizado_em ?? ""),
+  };
+}
+
+export function mapVolumeRow(
+  row: Record<string, unknown>,
+  usersById: Map<string, Usuario>
+): VolumeNF {
+  const entUser = row.conferido_entrada_por
+    ? usersById.get(String(row.conferido_entrada_por))
+    : undefined;
+  const saiUser = row.conferido_saida_por
+    ? usersById.get(String(row.conferido_saida_por))
+    : undefined;
+
+  return {
+    id: String(row.id),
+    notaFiscalId: String(row.nota_fiscal_id),
+    numeroSequencial: Number(row.numero_sequencial ?? 1),
+    codigoBarras: String(row.codigo_barras ?? ""),
+    descricaoEtiqueta: row.descricao_etiqueta
+      ? String(row.descricao_etiqueta)
+      : undefined,
+    conferidoEntrada: Boolean(row.conferido_entrada),
+    conferidoEntradaEm: row.conferido_entrada_em
+      ? String(row.conferido_entrada_em)
+      : null,
+    conferidoEntradaPorId: row.conferido_entrada_por
+      ? String(row.conferido_entrada_por)
+      : null,
+    conferidoEntradaPorNome: entUser?.nome ?? null,
+    conferidoEntradaCodigo: row.conferido_entrada_codigo
+      ? String(row.conferido_entrada_codigo)
+      : null,
+    conferidoSaida: Boolean(row.conferido_saida),
+    conferidoSaidaEm: row.conferido_saida_em
+      ? String(row.conferido_saida_em)
+      : null,
+    conferidoSaidaPorId: row.conferido_saida_por
+      ? String(row.conferido_saida_por)
+      : null,
+    conferidoSaidaPorNome: saiUser?.nome ?? null,
+    conferidoSaidaCodigo: row.conferido_saida_codigo
+      ? String(row.conferido_saida_codigo)
+      : null,
+    ativo: row.ativo !== false,
+  };
+}
+
+export function mapBipagemRow(
+  row: Record<string, unknown>,
+  nfsById: Map<string, NotaFiscal>
+): Bipagem {
+  const nf = nfsById.get(String(row.nota_fiscal_id));
+  return {
+    id: String(row.id),
+    sessaoId: String(row.sessao_id),
+    notaFiscalId: String(row.nota_fiscal_id),
+    numeroNf: nf?.numeroNf ?? "-",
+    volumeId: String(row.volume_id),
+    codigoBarrasLido: String(row.codigo_barras_lido ?? ""),
+    tipoOperacao: row.tipo_operacao as Bipagem["tipoOperacao"],
+    conferenteId: String(row.conferente_id),
+    conferenteNome: String(row.conferente_nome_snapshot ?? ""),
+    conferenteCodigo: String(row.conferente_codigo_snapshot ?? ""),
+    metodoLeitura: (row.metodo_leitura as Bipagem["metodoLeitura"]) || "CAMERA",
+    bipadoEm: String(row.bipado_em ?? ""),
+    estornado: Boolean(row.estornado),
+  };
+}
+
+export function mapEnviadoRow(row: Record<string, unknown>): RegistroEnviado {
+  const emit = (row.emitente_snapshot ?? {}) as Record<string, unknown>;
+  const dest = (row.destinatario_snapshot ?? {}) as Record<string, unknown>;
+
+  return {
+    id: String(row.id),
+    notaFiscalId: String(row.nota_fiscal_id),
+    chaveAcesso: String(row.chave_acesso),
+    numeroNf: String(row.numero_nf),
+    emitenteRazaoSocial: String(emit.razao_social ?? ""),
+    emitenteNomeFantasia: emit.nome_fantasia ? String(emit.nome_fantasia) : null,
+    emitenteCnpj: String(emit.cnpj ?? ""),
+    destinatarioNome: String(dest.nome ?? ""),
+    destinatarioDocumento: String(dest.documento ?? ""),
+    cidadeUfDestino: String(row.cidade_uf_destino ?? ""),
+    quantidadeVolumes: Number(row.quantidade_volumes ?? 0),
+    motoristaEntrada: String(row.motorista_entrada ?? ""),
+    placaEntrada: String(row.placa_entrada ?? ""),
+    conferenteEntradaSnapshot: String(row.conferente_entrada_snapshot ?? ""),
+    dataEntrada: String(row.data_entrada ?? ""),
+    localizacaoArmazem: row.localizacao_armazem
+      ? String(row.localizacao_armazem)
+      : null,
+    dataArmazenamento: row.data_armazenamento
+      ? String(row.data_armazenamento)
+      : null,
+    dataLimiteEntrega: row.data_limite_entrega
+      ? String(row.data_limite_entrega)
+      : null,
+    motoristaSaida: String(row.motorista_saida ?? ""),
+    placaSaida: String(row.placa_saida ?? ""),
+    conferenteSaidaId: String(row.conferente_saida_id),
+    conferenteSaidaSnapshot: String(row.conferente_saida_snapshot ?? ""),
+    autorizadoPorSnapshot: String(row.autorizado_por_snapshot ?? ""),
+    dataSaida: String(row.data_saida ?? ""),
+  };
+}
+
+export function mapAuditoriaRow(row: Record<string, unknown>): AuditoriaLog {
+  return {
+    id: String(row.id),
+    categoria: row.categoria as AuditoriaLog["categoria"],
+    acao: String(row.acao ?? ""),
+    tabelaAfetada: String(row.tabela_afetada ?? ""),
+    registroId: row.registro_id ? String(row.registro_id) : null,
+    atorId: row.ator_id ? String(row.ator_id) : null,
+    atorNome: String(row.ator_nome_snapshot ?? ""),
+    atorCodigo: row.ator_codigo_snapshot
+      ? String(row.ator_codigo_snapshot)
+      : null,
+    atorPerfil: row.ator_perfil_snapshot
+      ? String(row.ator_perfil_snapshot)
+      : null,
+    detalhes: String(row.detalhes ?? ""),
+    dadosAnteriores:
+      (row.dados_anteriores as Record<string, unknown> | null) ?? null,
+    dadosNovos: (row.dados_novos as Record<string, unknown> | null) ?? null,
+    criadoEm: String(row.criado_em ?? ""),
+  };
+}
