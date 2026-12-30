@@ -257,18 +257,20 @@ export function AppShell({
                   <ChevronLeft className="h-5 w-5" />
                 </TactileButton>
               )}
-              <Link href="/conferente" className="flex items-center gap-2.5 min-w-0">
+              <Link
+                href="/conferente"
+                className="flex flex-col items-start gap-1 min-w-0"
+              >
                 <BrandLogo size="sm" />
-                <div className="min-w-0">
-                  <div className="flex items-center gap-1.5 text-[11px]">
-                    <span className="font-mono font-bold text-[#00B4D8]">
-                      {currentUser.codigoPessoal}
-                    </span>
-                    <span className="text-slate-500">•</span>
-                    <span className="truncate text-slate-200 font-medium">
-                      {currentUser.nome}
-                    </span>
-                  </div>
+                <div className="flex items-center gap-1.5 text-[11px] max-w-full">
+                  <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-[#10B981]" />
+                  <span className="truncate font-bold text-white">
+                    {currentUser.nome}
+                  </span>
+                  <span className="text-slate-500">•</span>
+                  <span className="shrink-0 font-mono font-bold text-[#00B4D8]">
+                    {currentUser.codigoPessoal}
+                  </span>
                 </div>
               </Link>
             </div>
@@ -356,8 +358,26 @@ export function AppShell({
 
       {/* Sidebar Desktop #0B1C26 */}
       <aside className="hidden lg:flex lg:w-72 lg:flex-col lg:border-r lg:border-white/10 lg:bg-[#0B1C26] lg:text-white">
-        <div className="border-b border-white/10 px-5 py-4">
+        <div className="border-b border-white/10 px-5 py-4 space-y-3">
           <BrandLogo size="md" subtitle="Escritório & Gestão" />
+          <div className="rounded-xl border border-[#0095EB]/30 bg-[#132A38] px-3 py-2 text-left">
+            <div className="flex items-center justify-between gap-1.5">
+              <span className="text-[10px] font-bold uppercase tracking-wider text-[#00B4D8]">
+                Acesso Conectado
+              </span>
+              {isMaster && (
+                <span className="rounded bg-[#0095EB]/30 px-1.5 py-0.5 text-[9px] font-extrabold text-[#E6F4FD]">
+                  ADM MASTER
+                </span>
+              )}
+            </div>
+            <p className="mt-0.5 truncate text-sm font-bold text-white">
+              {currentUser.nome}
+            </p>
+            <p className="truncate text-[11px] font-mono text-slate-300">
+              {currentUser.codigoPessoal} • {currentUser.email}
+            </p>
+          </div>
         </div>
 
         <nav className="flex-1 space-y-1 p-3">
@@ -460,8 +480,14 @@ export function AppShell({
                 )}
               </TactileButton>
 
-              <div className="lg:hidden">
+              <div className="flex flex-col items-start min-w-0 lg:hidden">
                 <BrandLogo size="sm" framed={false} />
+                <div className="mt-1 flex items-center gap-1.5 max-w-[180px]">
+                  <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-[#10B981]" />
+                  <span className="truncate text-[11px] font-bold text-[#0B1C26]">
+                    {currentUser.nome}
+                  </span>
+                </div>
               </div>
 
               <div className="min-w-0">
