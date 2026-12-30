@@ -4,7 +4,7 @@ import { useEffect } from "react";
 import { useRouter } from "next/navigation";
 import { useWms } from "@/components/providers/WmsProvider";
 import { BrandLogo } from "@/components/ui/BrandLogo";
-import { isAdminRole } from "@/lib/wms-engine";
+import { getDefaultLandingRoute } from "@/lib/security/permissions";
 
 export default function RootPage() {
   const router = useRouter();
@@ -14,10 +14,8 @@ export default function RootPage() {
     if (!ready) return;
     if (!currentUser) {
       router.replace("/login");
-    } else if (isAdminRole(currentUser.perfil)) {
-      router.replace("/admin/monitoramento");
     } else {
-      router.replace("/conferente");
+      router.replace(getDefaultLandingRoute(currentUser));
     }
   }, [ready, currentUser, router]);
 

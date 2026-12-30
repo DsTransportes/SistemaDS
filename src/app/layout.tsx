@@ -1,9 +1,18 @@
 import type { Metadata, Viewport } from "next";
 import { WmsProvider } from "@/components/providers/WmsProvider";
 import { PwaRegistrar } from "@/components/pwa/PwaRegistrar";
+import { getOfficialSiteUrl } from "@/lib/site-url";
 import "./globals.css";
 
 export const metadata: Metadata = {
+  metadataBase: new URL(getOfficialSiteUrl()),
+  alternates: {
+    canonical: "/",
+  },
+  robots: {
+    index: false,
+    follow: false,
+  },
   title: "DS Transportes — Controle Logístico WMS",
   description:
     "Protótipo funcional PWA para conferência de entrada, armazenamento, prazos e expedição da DS Transportes.",

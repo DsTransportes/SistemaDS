@@ -2,7 +2,7 @@
 
 Aplicação Web Responsiva em formato **PWA (Progressive Web App)** desenvolvida exclusivamente para a **DS Transportes** para controle logístico de entrada/descarga, armazenamento, alertas de prazo, expedição e auditoria antifraude.
 
-> **Isolamento Total:** Projeto estruturado de forma 100% independente com identificador, schema PostgreSQL (`ds_transportes_wms`), variáveis de ambiente (`*DS_TRANSPORTES_WMS*`), repositório GitHub, projeto Supabase e projeto Vercel dedicados (`ds-transportes-wms`).
+> **Isolamento Total & URL Oficial (Conta `dstransportescap8@yahoo.com`):** Projeto estruturado de forma 100% independente com identificador, schema PostgreSQL (`ds_transportes_wms`), variáveis de ambiente (`*DS_TRANSPORTES_WMS*`), repositório GitHub (`DsTransportes/SistemaDS`), projeto Supabase (`ghijfbbbqyhnszkyjwqe`) e projeto Vercel dedicados (`https://ds-transportes-wms-ds-transportes.vercel.app`).
 
 ---
 
@@ -103,7 +103,8 @@ ds-transportes-wms/
 | Variável | Escopo | Descrição |
 | --- | --- | --- |
 | `NEXT_PUBLIC_DS_TRANSPORTES_WMS_APP_NAME` | Pública | Identificador isolado (`ds-transportes-wms`). |
-| `NEXT_PUBLIC_DS_TRANSPORTES_WMS_APP_URL` | Pública | URL da aplicação (`http://localhost:3000` ou domínio HTTPS). |
+| `NEXT_PUBLIC_SITE_URL` | Pública | URL oficial (`https://ds-transportes-wms-ds-transportes.vercel.app`). |
+| `NEXT_PUBLIC_DS_TRANSPORTES_WMS_APP_URL` | Pública | URL da aplicação (`https://ds-transportes-wms-ds-transportes.vercel.app`). |
 | `NEXT_PUBLIC_DS_TRANSPORTES_WMS_DATA_MODE` | Pública | `prototype` ou `supabase`. |
 | `NEXT_PUBLIC_DS_TRANSPORTES_WMS_SUPABASE_URL` | Pública | URL do projeto Supabase `ds-transportes-wms`. |
 | `NEXT_PUBLIC_DS_TRANSPORTES_WMS_SUPABASE_PUBLISHABLE_KEY` | Pública | Chave pública (`publishable`/`anon`). |
@@ -122,4 +123,4 @@ ds-transportes-wms/
 
 1. **GitHub:** Em `ds-transportes-wms` → **Settings → General → Danger Zone → Transfer ownership** para a conta/organização oficial da DS Transportes; revise colaboradores.
 2. **Supabase:** Crie/abra a Organization oficial da DS Transportes, adicione o novo responsável como **Owner**, transfira o projeto `ds-transportes-wms` (**Project Settings → General → Transfer project**), execute a migration SQL em `supabase/migrations/`, exponha apenas o schema `ds_transportes_wms` em **API → Exposed schemas** e rotacione a `service_role` key.
-3. **Vercel:** Em **Project Settings → General → Transfer Project**, transfira o projeto `ds-transportes-wms` para o Team oficial da DS Transportes, atualize as Environment Variables (Production/Preview) com as chaves rotacionadas e associe o domínio HTTPS oficial para liberar câmera traseira e instalação PWA nos celulares.
+3. **Vercel:** Em **Project Settings → General → Transfer Project**, transfira o projeto `ds-transportes-wms` para o Team oficial da DS Transportes, atualize as Environment Variables (Production/Preview) incluindo `NEXT_PUBLIC_SITE_URL` (`https://ds-transportes-wms-ds-transportes.vercel.app`) com as chaves rotacionadas e associe o domínio HTTPS oficial para liberar câmera traseira e instalação PWA nos celulares.
