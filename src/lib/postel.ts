@@ -67,3 +67,50 @@ export function matchesPostelSearch(haystack: string, query: string): boolean {
   const hCompact = h.replace(/\s+/g, "");
   return hCompact.includes(qCompact);
 }
+
+/**
+ * Normaliza razão social / endereço preservando acentos e removendo espaços múltiplos.
+ */
+export function normalizeSingleLinePostel(input: string): string {
+  return input
+    .replace(/[\u200B-\u200D\uFEFF\u00A0]/g, " ")
+    .replace(/[\r\n\t]+/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+/**
+ * Formata CNPJ aceitando entrada com ou sem pontuação/espaços.
+ * Se possuir 14 dígitos, retorna `00.000.000/0000-00`.
+ */
+export function normalizeCnpjPostel(input: string): string {
+  const digits = input.replace(/\D/g, "").slice(0, 14);
+  if (!digits) return "";
+  if (digits.length !== 14) return digits;
+  return digits.replace(
+    /^(\d{2})(\d{3})(\d{3})(\d{4})(\d{2})$/,
+    "$1.$2.$3/$4-$5"
+  );
+}
+
+/**
+ * Formata telefone brasileiro aceitando `+55`, espaços, traços e parênteses.
+ */
+export function normalizePhonePostel(input: string): string {
+  let digits = input.replace(/\D/g, "");
+  if (digits.length >= 12 && digits.startsWith("55")) {
+    digits = digits.slice(2);
+  }
+  digits = digits.slice(0, 11);
+  if (!digits) return "";
+  if (digits.length === 11) {
+    return digits.replace(/^(\d{2})(\d{5})(\d{4})$/, "($1) $2-$3");
+  }
+  if (digits.length === 10) {
+    return digits.replace(/^(\d{2})(\d{4})(\d{4})$/, "($1) $2-$3");
+  }
+  if (digits.length === 8) {
+    return digits.replace(/^(\d{4})(\d{4})$/, "$1-$2");
+  }
+  return digits;
+}

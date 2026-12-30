@@ -19,6 +19,7 @@ import {
   isMasterAdminUser,
 } from "@/lib/security/permissions";
 import { createWmsBrowserClient } from "@/lib/supabase/client";
+import { DEFAULT_EMPRESA_CONFIG } from "@/lib/supabase/mappers";
 import {
   addAuxiliaryToSession,
   authenticateUser,
@@ -29,7 +30,10 @@ import {
   createPendingNFVolumesForUnknownBarcode,
   finalizeEntrySession,
   processAtomicScan,
+  removeCargaItemWithAdminAuth,
+  reopenEntrySession as reopenEntrySessionEngine,
   retrySefazLookupForPendingNf,
+  updateEmpresaConfigState,
 } from "@/lib/wms-engine";
 import {
   createManagedUser,
@@ -56,11 +60,13 @@ const CHANNEL_NAME = "ds-transportes-wms:realtime:v1";
 
 const EMPTY_WMS_STATE: WmsStoreState = {
   version: 1,
+  empresaConfig: DEFAULT_EMPRESA_CONFIG,
   usuarios: [],
   sessoes: [],
   notasFiscais: [],
   volumes: [],
   bipagens: [],
+  conferenciaCargaItens: [],
   registrosEnviados: [],
   auditoriaLogs: [],
 };
@@ -185,6 +191,24 @@ interface WmsContextValue {
     count?: number;
     message?: string;
   }>;
+  updateEmpresaConfig: (params: {
+    nomeEmpresa: string;
+    cnpj: string;
+    enderecoCompleto: string;
+    telefoneContato: string;
+    emailInstitucional: string;
+    logoFile?: File | null;
+    removeLogo?: boolean;
+  }) => Promise<{ ok: boolean; message?: string }>;
+  reopenEntrySession: (
+    sessaoId: string
+  ) => Promise<{ ok: boolean; message?: string }>;
+  removeCargaItemWithAdm: (params: {
+    itemId: string;
+    motivo: string;
+    adminEmail?: string;
+    adminPassword?: string;
+  }) => Promise<{ ok: boolean; message?: string }>;
 }
 
 const WmsContext = createContext<WmsContextValue | null>(null);
@@ -304,7 +328,13 @@ export function WmsProvider({ children }: { children: React.ReactNode }) {
         if (raw) {
           const parsed = JSON.parse(raw) as WmsStoreState;
           if (parsed && parsed.version === 1 && Array.isArray(parsed.usuarios)) {
-            loadedState = parsed;
+            loadedState = {
+              ...parsed,
+              empresaConfig: parsed.empresaConfig ?? DEFAULT_EMPRESA_CONFIG,
+              conferenciaCargaItens: Array.isArray(parsed.conferenciaCargaItens)
+                ? parsed.conferenciaCargaItens
+                : [],
+            };
           }
         }
       } catch {
@@ -1099,6 +1129,119 @@ export function WmsProvider({ children }: { children: React.ReactNode }) {
     return { ok: true, count: res.count };
   }, [dataMode, currentUser, state, persistAndBroadcast, refreshSupabaseState]);
 
+  const updateEmpresaConfig = useCallback(
+    async (params: {
+      nomeEmpresa: string;
+      cnpj: string;
+      enderecoCompleto: string;
+      telefoneContato: string;
+      emailInstitucional: string;
+      logoFile?: File | null;
+      removeLogo?: boolean;
+    }) => {
+      if (!currentUser) return { ok: false, message: "Não autenticado." };
+
+      if (dataMode === "supabase") {
+        const fd = new FormData();
+        fd.append("nomeEmpresa", params.nomeEmpresa);
+        fd.append("cnpj", params.cnpj);
+        fd.append("enderecoCompleto", params.enderecoCompleto);
+        fd.append("telefoneContato", params.telefoneContato);
+        fd.append("emailInstitucional", params.emailInstitucional);
+        if (params.removeLogo) {
+          fd.append("removeLogo", "true");
+        }
+        if (params.logoFile) {
+          fd.append("logo", params.logoFile);
+        }
+
+        const res = await fetch("/api/wms/company", {
+          method: "POST",
+          body: fd,
+        });
+        const data = (await res.json()) as { ok: boolean; message?: string };
+        if (!res.ok || !data.ok) {
+          return {
+            ok: false,
+            message: data.message || "Falha ao atualizar dados da empresa.",
+          };
+        }
+        await refreshSupabaseState();
+        return { ok: true };
+      }
+
+      let logoUrl: string | null | undefined = undefined;
+      if (params.removeLogo) {
+        logoUrl = null;
+      } else if (params.logoFile) {
+        logoUrl = await new Promise<string>((resolve, reject) => {
+          const reader = new FileReader();
+          reader.onload = () => resolve(String(reader.result ?? ""));
+          reader.onerror = () => reject(new Error("Falha ao ler logo."));
+          reader.readAsDataURL(params.logoFile!);
+        });
+      }
+
+      const res = updateEmpresaConfigState(state, currentUser, {
+        ...params,
+        logoUrl,
+      });
+      if (!res.ok) return { ok: false, message: res.message };
+      persistAndBroadcast(res.nextState);
+      return { ok: true };
+    },
+    [dataMode, currentUser, state, persistAndBroadcast, refreshSupabaseState]
+  );
+
+  const reopenEntrySession = useCallback(
+    async (sessaoId: string) => {
+      if (!currentUser) return { ok: false, message: "Não autenticado." };
+
+      if (dataMode === "supabase") {
+        const { data } = await callApiJson<{
+          ok: boolean;
+          message?: string;
+        }>("/api/wms/sessions/reopen", { sessaoId });
+        if (!data.ok) return { ok: false, message: data.message };
+        await refreshSupabaseState();
+        return { ok: true };
+      }
+
+      const res = reopenEntrySessionEngine(state, currentUser, sessaoId);
+      if (!res.ok) return { ok: false, message: res.message };
+      persistAndBroadcast(res.nextState);
+      return { ok: true };
+    },
+    [dataMode, currentUser, state, persistAndBroadcast, refreshSupabaseState]
+  );
+
+  const removeCargaItemWithAdm = useCallback(
+    async (params: {
+      itemId: string;
+      motivo: string;
+      adminEmail?: string;
+      adminPassword?: string;
+    }) => {
+      if (!currentUser) return { ok: false, message: "Não autenticado." };
+
+      if (dataMode === "supabase") {
+        const { data } = await callApiJson<{
+          ok: boolean;
+          message?: string;
+        }>("/api/wms/carga-items", params);
+        if (!data.ok) return { ok: false, message: data.message };
+        await refreshSupabaseState();
+        return { ok: true, message: data.message };
+      }
+
+      const res = await removeCargaItemWithAdminAuth(state, currentUser, params);
+      if (!res.ok) return { ok: false, message: res.message };
+      persistAndBroadcast(res.nextState);
+      return { ok: true, message: res.message };
+    },
+    [dataMode, currentUser, state, persistAndBroadcast, refreshSupabaseState]
+  );
+
   const value: WmsContextValue = useMemo(
     () => ({
       ready,
@@ -1129,6 +1272,9 @@ export function WmsProvider({ children }: { children: React.ReactNode }) {
       toggleUserActive,
       deleteDeactivatedUser,
       purgeDeactivatedUsers,
+      updateEmpresaConfig,
+      reopenEntrySession,
+      removeCargaItemWithAdm,
     }),
     [
       ready,
@@ -1158,6 +1304,9 @@ export function WmsProvider({ children }: { children: React.ReactNode }) {
       toggleUserActive,
       deleteDeactivatedUser,
       purgeDeactivatedUsers,
+      updateEmpresaConfig,
+      reopenEntrySession,
+      removeCargaItemWithAdm,
     ]
   );
 

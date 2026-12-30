@@ -10,6 +10,7 @@ import {
   CheckCircle2,
   Clock,
   FileClock,
+  FileSpreadsheet,
   Radio,
   Send,
   ShieldAlert,
@@ -17,12 +18,14 @@ import {
   Users,
 } from "lucide-react";
 import { AppShell } from "@/components/layout/AppShell";
+import { AdminRemovalAuthModal } from "@/components/modals/AdminRemovalAuthModal";
 import { useWms } from "@/components/providers/WmsProvider";
 import {
   NfStatusBadge,
   PrazoBadge,
   SessaoStatusBadge,
 } from "@/components/ui/StatusBadge";
+import { ConferenciaCargaSheet } from "@/components/wms/ConferenciaCargaSheet";
 import { SwipeableTabs } from "@/components/ux/SwipeableTabs";
 import {
   computePrazoInfo,
@@ -30,10 +33,30 @@ import {
   formatPlate,
 } from "@/lib/nfe-parser";
 import { hasPermission } from "@/lib/security/permissions";
+import type { ConferenciaCargaItem } from "@/types/wms";
 
 export default function MonitoramentoAoVivoPage() {
-  const { state, currentUser } = useWms();
+  const {
+    state,
+    currentUser,
+    reopenEntrySession,
+    removeCargaItemWithAdm,
+  } = useWms();
   const [admTab, setAdmTab] = useState("resumo");
+  const [selectedSheetSessaoId, setSelectedSheetSessaoId] = useState<
+    string | null
+  >(null);
+  const [itemPendingRemoval, setItemPendingRemoval] =
+    useState<ConferenciaCargaItem | null>(null);
+  const [reopeningSheet, setReopeningSheet] = useState(false);
+
+  const selectedSheetSessao = useMemo(
+    () =>
+      selectedSheetSessaoId
+        ? state.sessoes.find((s) => s.id === selectedSheetSessaoId) ?? null
+        : null,
+    [selectedSheetSessaoId, state.sessoes]
+  );
 
   const liveSessions = useMemo(
     () =>
@@ -308,9 +331,54 @@ export default function MonitoramentoAoVivoPage() {
                                 );
                               })}
                             </div>
+
+                            {ses.tipoOperacao === "ENTRADA" && (
+                              <div className="pt-1 flex justify-end">
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    setSelectedSheetSessaoId(
+                                      selectedSheetSessaoId === ses.id
+                                        ? null
+                                        : ses.id
+                                    )
+                                  }
+                                  className="inline-flex items-center gap-1.5 rounded-lg border border-[#0095EB]/35 bg-white px-2.5 py-1 text-[11px] font-bold text-[#007AC2] hover:bg-[#E6F4FD]"
+                                >
+                                  <FileSpreadsheet className="h-3.5 w-3.5" />
+                                  <span>
+                                    {selectedSheetSessaoId === ses.id
+                                      ? "Ocultar Planilha da Carga"
+                                      : "Ver Planilha da Carga"}
+                                  </span>
+                                </button>
+                              </div>
+                            )}
                           </div>
                         );
                       })}
+                    </div>
+                  )}
+
+                  {selectedSheetSessao && (
+                    <div className="pt-2">
+                      <ConferenciaCargaSheet
+                        sessao={selectedSheetSessao}
+                        items={state.conferenciaCargaItens.filter(
+                          (i) => i.sessaoId === selectedSheetSessao.id
+                        )}
+                        currentUser={currentUser}
+                        reopening={reopeningSheet}
+                        onReopen={async () => {
+                          setReopeningSheet(true);
+                          try {
+                            await reopenEntrySession(selectedSheetSessao.id);
+                          } finally {
+                            setReopeningSheet(false);
+                          }
+                        }}
+                        onRequestRemove={(item) => setItemPendingRemoval(item)}
+                      />
                     </div>
                   )}
                 </section>
@@ -552,6 +620,13 @@ export default function MonitoramentoAoVivoPage() {
               ]
             : []),
         ]}
+      />
+
+      <AdminRemovalAuthModal
+        item={itemPendingRemoval}
+        currentUser={currentUser}
+        onClose={() => setItemPendingRemoval(null)}
+        onConfirm={removeCargaItemWithAdm}
       />
     </AppShell>
   );

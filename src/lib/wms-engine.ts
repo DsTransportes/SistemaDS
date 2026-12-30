@@ -1,12 +1,16 @@
 import { parseNfeAccessKey } from "@/lib/nfe-parser";
 import {
+  normalizeCnpjPostel,
   normalizeDriverNamePostel,
+  normalizePhonePostel,
   normalizePlatePostel,
+  normalizeSingleLinePostel,
   sanitizeBarcodeOrKeyPostel,
 } from "@/lib/postel";
 import { verifyPasswordSecure } from "@/lib/security/crypto";
 import {
   getMasterAdminEmail,
+  hasAnyAdminPermission,
   hasPermission,
   isMasterAdminUser,
 } from "@/lib/security/permissions";
@@ -14,6 +18,8 @@ import type {
   AuditoriaLog,
   AuxiliarSessao,
   Bipagem,
+  ConferenciaCargaItem,
+  EmpresaConfig,
   MetodoLeitura,
   NFeParsedData,
   NotaFiscal,
@@ -21,6 +27,7 @@ import type {
   RegistroEnviado,
   ScanResult,
   SessaoConferencia,
+  StatusNF,
   Usuario,
   VolumeNF,
   WmsStoreState,
@@ -578,6 +585,18 @@ export function processAtomicScan(
     };
   }
 
+  if (sessao.status !== "ABERTA" && sessao.status !== "EM_CONFERENCIA") {
+    return {
+      result: {
+        ok: false,
+        code: "INVALID_STATE",
+        message:
+          'Conferência está fechada. Clique em "Reabrir para Adicionar Produtos" para incluir itens.',
+      },
+      nextState: state,
+    };
+  }
+
   const barcodeClean = sanitizeBarcodeOrKeyPostel(params.codigoBarras).toUpperCase();
   const sessionNfs = state.notasFiscais.filter((nf) =>
     sessao.tipoOperacao === "ENTRADA"
@@ -713,10 +732,19 @@ export function processAtomicScan(
   const updatedNfs = state.notasFiscais.map((item) => {
     if (item.id !== nf.id) return item;
     if (sessao.tipoOperacao === "ENTRADA") {
+      const keepPostReceiptStatus =
+        item.status === "ARMAZENADA" ||
+        item.status === "AUTORIZADA_PARA_ENVIO" ||
+        item.status === "ENVIADA";
       updatedNf = {
         ...item,
         quantidadeVolumesConferidaEntrada: countDone,
-        status: nfCompleta ? "CONFERIDA" : "EM_CONFERENCIA",
+        status: keepPostReceiptStatus
+          ? item.status
+          : nfCompleta
+          ? "CONFERIDA"
+          : "EM_CONFERENCIA",
+        divergenciaObservacao: nfCompleta ? null : item.divergenciaObservacao,
         atualizadoEm: ts,
       };
     } else {
@@ -776,18 +804,73 @@ export function processAtomicScan(
   }
 
   let nextLogs = state.auditoriaLogs;
+  const addedAfterReopen =
+    sessao.tipoOperacao === "ENTRADA" && (sessao.reabertaCount ?? 0) > 0;
+
+  let nextCargaItens = state.conferenciaCargaItens;
+  if (sessao.tipoOperacao === "ENTRADA") {
+    const newCargaItem: ConferenciaCargaItem = {
+      id: makeId("citem"),
+      sessaoId: sessao.id,
+      notaFiscalId: nf.id,
+      numeroNf: nf.numeroNf,
+      volumeId: volume.id,
+      bipagemId: newBipagem.id,
+      codigoBarras: barcodeClean,
+      descricaoVolume:
+        volume.descricaoEtiqueta ||
+        `Volume ${volume.numeroSequencial}/${nf.quantidadeVolumesEsperada} (NF ${nf.numeroNf})`,
+      conferenteId: actor.id,
+      conferenteNome: actor.nome,
+      conferenteCodigo: actor.codigoPessoal,
+      placaVeiculo: sessao.placaVeiculo,
+      motoristaNome: sessao.motoristaNome,
+      metodoLeitura: params.metodoLeitura ?? "CAMERA",
+      adicionadoAposFechamento: addedAfterReopen,
+      bipadoEm: ts,
+      removido: false,
+    };
+    nextCargaItens = [newCargaItem, ...state.conferenciaCargaItens];
+
+    if (addedAfterReopen) {
+      nextLogs = appendAuditLog(
+        { ...state, auditoriaLogs: nextLogs },
+        {
+          categoria: "OPERACAO",
+          acao: "ITEM_ADICIONADO_APOS_FECHAMENTO",
+          tabelaAfetada: "conferencia_carga_itens",
+          registroId: volume.id,
+          atorId: actor.id,
+          atorNome: actor.nome,
+          atorCodigo: actor.codigoPessoal,
+          atorPerfil: actor.perfil,
+          detalhes: `Produto/volume ${barcodeClean} adicionado após reabertura da sessão ${sessao.codigoSessao} (NF ${nf.numeroNf}).`,
+          dadosNovos: {
+            sessaoId: sessao.id,
+            notaFiscalId: nf.id,
+            numeroNf: nf.numeroNf,
+            codigoBarras: barcodeClean,
+          },
+        }
+      );
+    }
+  }
+
   if (newEnviado) {
-    nextLogs = appendAuditLog(state, {
-      categoria: "OPERACAO",
-      acao: "NF_BAIXADA_ENVIADOS",
-      tabelaAfetada: "registros_enviados",
-      registroId: newEnviado.id,
-      atorId: actor.id,
-      atorNome: actor.nome,
-      atorCodigo: actor.codigoPessoal,
-      atorPerfil: actor.perfil,
-      detalhes: `NF ${nf.numeroNf} baixada automaticamente para Enviados (${sessao.motoristaNome} / ${sessao.placaVeiculo}).`,
-    });
+    nextLogs = appendAuditLog(
+      { ...state, auditoriaLogs: nextLogs },
+      {
+        categoria: "OPERACAO",
+        acao: "NF_BAIXADA_ENVIADOS",
+        tabelaAfetada: "registros_enviados",
+        registroId: newEnviado.id,
+        atorId: actor.id,
+        atorNome: actor.nome,
+        atorCodigo: actor.codigoPessoal,
+        atorPerfil: actor.perfil,
+        detalhes: `NF ${nf.numeroNf} baixada automaticamente para Enviados (${sessao.motoristaNome} / ${sessao.placaVeiculo}).`,
+      }
+    );
   }
 
   const nextState: WmsStoreState = {
@@ -796,6 +879,7 @@ export function processAtomicScan(
     notasFiscais: updatedNfs,
     volumes: updatedVolumes,
     bipagens: [newBipagem, ...state.bipagens],
+    conferenciaCargaItens: nextCargaItens,
     registrosEnviados: newEnviado
       ? [newEnviado, ...state.registrosEnviados]
       : state.registrosEnviados,
@@ -864,6 +948,7 @@ export function finalizeEntrySession(
             ...s,
             status: hasDivergence ? "FINALIZADA_COM_DIVERGENCIA" : "FINALIZADA",
             dataHoraFim: ts,
+            fechadaEm: ts,
             observacoesDivergencia: hasDivergence ? obs : null,
             divergenciaConfirmadaPor: hasDivergence ? actor.id : null,
             divergenciaConfirmadaEm: hasDivergence ? ts : null,
@@ -872,17 +957,22 @@ export function finalizeEntrySession(
     ),
     notasFiscais: state.notasFiscais.map((n) => {
       if (n.sessaoEntradaId !== sessao.id) return n;
+      const keepPostReceiptStatus =
+        n.status === "ARMAZENADA" ||
+        n.status === "AUTORIZADA_PARA_ENVIO" ||
+        n.status === "ENVIADA";
       if (missingIds.has(n.id)) {
         return {
           ...n,
-          status: "DIVERGENTE",
+          status: keepPostReceiptStatus ? n.status : "DIVERGENTE",
           divergenciaObservacao: obs,
           atualizadoEm: ts,
         };
       }
       return {
         ...n,
-        status: "CONFERIDA",
+        status: keepPostReceiptStatus ? n.status : "CONFERIDA",
+        divergenciaObservacao: null,
         atualizadoEm: ts,
       };
     }),
@@ -1055,6 +1145,17 @@ export function createPendingNFVolumesForUnknownBarcode(
     codigoBarras: string;
   }
 ): { ok: true; nextState: WmsStoreState } | { ok: false; message: string } {
+  const sessao = state.sessoes.find((s) => s.id === params.sessaoId);
+  if (
+    !sessao ||
+    (sessao.status !== "ABERTA" && sessao.status !== "EM_CONFERENCIA")
+  ) {
+    return {
+      ok: false,
+      message:
+        'A conferência está fechada. Clique em "Reabrir para Adicionar Produtos" para incluir novos itens.',
+    };
+  }
   const nf = state.notasFiscais.find(
     (n) => n.id === params.notaFiscalId && n.sessaoEntradaId === params.sessaoId
   );
@@ -1150,4 +1251,340 @@ export function retrySefazLookupForPendingNf(
   };
 
   return { ok: true, nextState };
+}
+
+export function updateEmpresaConfigState(
+  state: WmsStoreState,
+  actor: Usuario,
+  input: {
+    nomeEmpresa: string;
+    cnpj: string;
+    enderecoCompleto: string;
+    telefoneContato: string;
+    emailInstitucional: string;
+    logoUrl?: string | null;
+    logoStoragePath?: string | null;
+  }
+): { ok: true; nextState: WmsStoreState } | { ok: false; message: string } {
+  if (!actor.ativo || !hasAnyAdminPermission(actor)) {
+    return {
+      ok: false,
+      message: "Acesso restrito a ADMIN ou gestor autorizado.",
+    };
+  }
+
+  const nomeEmpresa = normalizeSingleLinePostel(input.nomeEmpresa);
+  if (nomeEmpresa.length < 2) {
+    return { ok: false, message: "Informe o nome / razão social da empresa." };
+  }
+
+  const cnpj = normalizeCnpjPostel(input.cnpj);
+  const cnpjDigits = cnpj.replace(/\D/g, "");
+  if (cnpj && (cnpjDigits.length !== 14 || /^(\d)\1{13}$/.test(cnpjDigits))) {
+    return { ok: false, message: "CNPJ inválido. Informe os 14 dígitos." };
+  }
+
+  const enderecoCompleto = normalizeSingleLinePostel(input.enderecoCompleto);
+  const telefoneContato = normalizePhonePostel(input.telefoneContato);
+  const emailInstitucional = sanitizeBarcodeOrKeyPostel(
+    input.emailInstitucional
+  ).toLowerCase();
+
+  const ts = nowISO();
+  const prev = state.empresaConfig;
+  const nextConfig: EmpresaConfig = {
+    ...prev,
+    nomeEmpresa,
+    cnpj,
+    enderecoCompleto,
+    telefoneContato,
+    emailInstitucional,
+    logoUrl: input.logoUrl !== undefined ? input.logoUrl : prev.logoUrl,
+    logoStoragePath:
+      input.logoStoragePath !== undefined
+        ? input.logoStoragePath
+        : prev.logoStoragePath,
+    atualizadoPor: actor.id,
+    atualizadoPorNome: actor.nome,
+    atualizadoEm: ts,
+  };
+
+  const nextState: WmsStoreState = {
+    ...state,
+    empresaConfig: nextConfig,
+    auditoriaLogs: appendAuditLog(state, {
+      categoria: "OPERACAO",
+      acao: "EMPRESA_CONFIG_ATUALIZADA",
+      tabelaAfetada: "empresa_config",
+      registroId: nextConfig.id,
+      atorId: actor.id,
+      atorNome: actor.nome,
+      atorCodigo: actor.codigoPessoal,
+      atorPerfil: actor.perfil,
+      detalhes: `Dados da empresa atualizados (${nextConfig.nomeEmpresa}${nextConfig.cnpj ? ` — CNPJ ${nextConfig.cnpj}` : ""}).`,
+      dadosAnteriores: {
+        nomeEmpresa: prev.nomeEmpresa,
+        cnpj: prev.cnpj,
+        enderecoCompleto: prev.enderecoCompleto,
+        telefoneContato: prev.telefoneContato,
+        emailInstitucional: prev.emailInstitucional,
+        logoUrl: prev.logoUrl ? "configurada" : "padrão",
+      },
+      dadosNovos: {
+        nomeEmpresa: nextConfig.nomeEmpresa,
+        cnpj: nextConfig.cnpj,
+        enderecoCompleto: nextConfig.enderecoCompleto,
+        telefoneContato: nextConfig.telefoneContato,
+        emailInstitucional: nextConfig.emailInstitucional,
+        logoUrl: nextConfig.logoUrl ? "configurada" : "padrão",
+      },
+    }),
+  };
+
+  return { ok: true, nextState };
+}
+
+export function reopenEntrySession(
+  state: WmsStoreState,
+  actor: Usuario,
+  sessaoId: string
+): { ok: true; nextState: WmsStoreState } | { ok: false; message: string } {
+  const sessao = state.sessoes.find((s) => s.id === sessaoId && s.ativo);
+  if (!sessao) {
+    return { ok: false, message: "Sessão de conferência não encontrada." };
+  }
+  if (sessao.tipoOperacao !== "ENTRADA") {
+    return {
+      ok: false,
+      message: "Reabertura para inclusão aplica-se apenas à Entrada.",
+    };
+  }
+  if (
+    !userCanAccessSession(actor, sessao) &&
+    !hasAnyAdminPermission(actor)
+  ) {
+    return {
+      ok: false,
+      message: "Sem permissão para reabrir esta conferência.",
+    };
+  }
+  if (sessao.status !== "FINALIZADA" && sessao.status !== "FINALIZADA_COM_DIVERGENCIA") {
+    return {
+      ok: false,
+      message: "Esta conferência já está aberta para inclusão.",
+    };
+  }
+
+  const ts = nowISO();
+  const nextCount = (sessao.reabertaCount ?? 0) + 1;
+  const prevStatus = sessao.status;
+
+  const nextState: WmsStoreState = {
+    ...state,
+    sessoes: state.sessoes.map((s) =>
+      s.id === sessao.id
+        ? {
+            ...s,
+            status: "EM_CONFERENCIA",
+            dataHoraFim: null,
+            reabertaCount: nextCount,
+            reabertaPor: actor.id,
+            reabertaEm: ts,
+          }
+        : s
+    ),
+    auditoriaLogs: appendAuditLog(state, {
+      categoria: "OPERACAO",
+      acao: "SESSAO_REABERTA_PARA_INCLUSAO",
+      tabelaAfetada: "sessoes_conferencia",
+      registroId: sessao.id,
+      atorId: actor.id,
+      atorNome: actor.nome,
+      atorCodigo: actor.codigoPessoal,
+      atorPerfil: actor.perfil,
+      detalhes: `Sessão ${sessao.codigoSessao} reaberta por ${actor.nome} (${actor.codigoPessoal}) para adicionar produtos faltantes (modo append-only).`,
+      dadosAnteriores: { status: prevStatus },
+      dadosNovos: { status: "EM_CONFERENCIA", reabertaCount: nextCount },
+    }),
+  };
+
+  return { ok: true, nextState };
+}
+
+export async function removeCargaItemWithAdminAuth(
+  state: WmsStoreState,
+  actor: Usuario,
+  params: {
+    itemId: string;
+    motivo: string;
+    adminEmail?: string;
+    adminPassword?: string;
+  }
+): Promise<{ ok: true; nextState: WmsStoreState; message: string } | { ok: false; message: string }> {
+  const motivo = normalizeSingleLinePostel(params.motivo);
+  if (motivo.length < 3) {
+    return {
+      ok: false,
+      message: "Informe um motivo válido (mínimo 3 caracteres) para a remoção.",
+    };
+  }
+
+  const item = state.conferenciaCargaItens.find(
+    (c) => c.id === params.itemId && !c.removido
+  );
+  if (!item) {
+    return { ok: false, message: "Item da planilha não encontrado." };
+  }
+
+  let authorizingAdmin: Usuario | null = null;
+  if (
+    !params.adminEmail &&
+    (actor.perfil === "ADMIN" || isMasterAdminUser(actor)) &&
+    actor.ativo &&
+    !actor.excluido
+  ) {
+    authorizingAdmin = actor;
+  } else {
+    const emailClean = (params.adminEmail ?? "").trim().toLowerCase();
+    const passClean = params.adminPassword ?? "";
+    if (!emailClean || !passClean) {
+      return {
+        ok: false,
+        message: "Informe o e-mail e a senha de um usuário ADMIN ativo.",
+      };
+    }
+
+    const candidate = state.usuarios.find(
+      (u) =>
+        u.email.toLowerCase() === emailClean &&
+        u.ativo &&
+        !u.excluido &&
+        (u.perfil === "ADMIN" || isMasterAdminUser(u))
+    );
+    if (!candidate) {
+      return {
+        ok: false,
+        message:
+          "Usuário ADMIN ativo não encontrado com este e-mail.",
+      };
+    }
+
+    const validPass = await verifyPasswordSecure(passClean, candidate.passwordHash);
+    if (!validPass) {
+      return {
+        ok: false,
+        message: "Senha de autorização do ADMIN incorreta.",
+      };
+    }
+    authorizingAdmin = candidate;
+  }
+
+  const vol = state.volumes.find((v) => v.id === item.volumeId);
+  const nf = state.notasFiscais.find((n) => n.id === item.notaFiscalId);
+  const sessao = state.sessoes.find((s) => s.id === item.sessaoId);
+
+  if (
+    vol?.conferidoSaida ||
+    nf?.status === "AUTORIZADA_PARA_ENVIO" ||
+    nf?.status === "ENVIADA"
+  ) {
+    return {
+      ok: false,
+      message:
+        "Não é possível remover item de NF já autorizada para envio ou expedida.",
+    };
+  }
+
+  const ts = nowISO();
+  const nextVolumes = state.volumes.map((v) =>
+    v.id === item.volumeId
+      ? {
+          ...v,
+          conferidoEntrada: false,
+          conferidoEntradaEm: null,
+          conferidoEntradaPorId: null,
+          conferidoEntradaPorNome: null,
+          conferidoEntradaCodigo: null,
+        }
+      : v
+  );
+
+  const countDone = nextVolumes.filter(
+    (v) => v.notaFiscalId === item.notaFiscalId && v.conferidoEntrada
+  ).length;
+
+  const nextNfs = state.notasFiscais.map((n) => {
+    if (n.id !== item.notaFiscalId) return n;
+    const isOpen =
+      sessao?.status === "ABERTA" || sessao?.status === "EM_CONFERENCIA";
+    const nextStatus: StatusNF =
+      n.status === "ARMAZENADA"
+        ? "ARMAZENADA"
+        : isOpen
+        ? "EM_CONFERENCIA"
+        : countDone >= n.quantidadeVolumesEsperada
+        ? "CONFERIDA"
+        : "DIVERGENTE";
+    return {
+      ...n,
+      quantidadeVolumesConferidaEntrada: countDone,
+      status: nextStatus,
+      atualizadoEm: ts,
+    };
+  });
+
+  const nextState: WmsStoreState = {
+    ...state,
+    volumes: nextVolumes,
+    notasFiscais: nextNfs,
+    bipagens: state.bipagens.map((b) =>
+      b.id === item.bipagemId ||
+      (b.volumeId === item.volumeId && b.tipoOperacao === "ENTRADA")
+        ? { ...b, estornado: true }
+        : b
+    ),
+    conferenciaCargaItens: state.conferenciaCargaItens.map((c) =>
+      c.id === item.id
+        ? {
+            ...c,
+            removido: true,
+            removidoEm: ts,
+            removidoPorAdmId: authorizingAdmin.id,
+            removidoPorAdmNome: authorizingAdmin.nome,
+            removidoMotivo: motivo,
+          }
+        : c
+    ),
+    auditoriaLogs: appendAuditLog(state, {
+      categoria: "BIPAGEM_ANTIFRAUDE",
+      acao: "ITEM_REMOVIDO_COM_AUTH_ADM",
+      tabelaAfetada: "conferencia_carga_itens",
+      registroId: item.id,
+      atorId: authorizingAdmin.id,
+      atorNome: authorizingAdmin.nome,
+      atorCodigo: authorizingAdmin.codigoPessoal,
+      atorPerfil: authorizingAdmin.perfil,
+      detalhes: `Item ${item.codigoBarras} (${item.descricaoVolume}) da NF ${item.numeroNf} removido com autorização ADM de ${authorizingAdmin.nome} (${authorizingAdmin.email}). Bipagem original de ${item.conferenteNome} (${item.conferenteCodigo}). Motivo: ${motivo}`,
+      dadosAnteriores: {
+        codigoBarras: item.codigoBarras,
+        numeroNf: item.numeroNf,
+        bipadoPor: item.conferenteNome,
+        bipadoCodigo: item.conferenteCodigo,
+        bipadoEm: item.bipadoEm,
+      },
+      dadosNovos: {
+        autorizadoPorAdmId: authorizingAdmin.id,
+        autorizadoPorAdmNome: authorizingAdmin.nome,
+        autorizadoPorAdmEmail: authorizingAdmin.email,
+        motivo,
+        conferidosNfAtualizado: countDone,
+      },
+    }),
+  };
+
+  return {
+    ok: true,
+    nextState,
+    message: `Item ${item.codigoBarras} removido da planilha com autorização do ADM ${authorizingAdmin.nome}.`,
+  };
 }

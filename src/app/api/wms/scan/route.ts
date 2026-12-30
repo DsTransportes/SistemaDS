@@ -76,6 +76,28 @@ export async function POST(request: Request) {
         { status: 403 }
       );
     }
+    const { data: sessaoRow } = await ctx.supabase
+      .from("sessoes_conferencia")
+      .select("id, status, tipo_operacao")
+      .eq("id", sessaoId)
+      .eq("ativo", true)
+      .maybeSingle();
+
+    if (
+      !sessaoRow ||
+      (sessaoRow.status !== "ABERTA" && sessaoRow.status !== "EM_CONFERENCIA")
+    ) {
+      return NextResponse.json(
+        {
+          ok: false,
+          code: "INVALID_STATE",
+          message:
+            'Conferência está fechada. Clique em "Reabrir para Adicionar Produtos" para incluir itens.',
+        },
+        { status: 400 }
+      );
+    }
+
     const { data: nfRow, error: nfErr } = await ctx.supabase
       .from("notas_fiscais")
       .select("id, numero_nf, origem_dados, quantidade_volumes_esperada")

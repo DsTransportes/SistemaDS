@@ -1,5 +1,141 @@
 import { formatDateBR, formatDateTimeBR } from "@/lib/nfe-parser";
-import type { RegistroEnviado } from "@/types/wms";
+import type {
+  EmpresaConfig,
+  NotaFiscal,
+  RegistroEnviado,
+  SessaoConferencia,
+} from "@/types/wms";
+
+const DEFAULT_FALLBACK_LOGO = "/images/ds-transportes-logo.png";
+
+async function loadLogoAsPngDataUrl(
+  preferredUrl?: string | null
+): Promise<{ dataUrl: string; width: number; height: number } | null> {
+  if (typeof window === "undefined") return null;
+
+  const tryLoad = async (src: string) => {
+    const img = new Image();
+    img.crossOrigin = "anonymous";
+
+    const loaded = await new Promise<HTMLImageElement | null>((resolve) => {
+      img.onload = () => resolve(img);
+      img.onerror = () => resolve(null);
+      img.src = src;
+    });
+    if (!loaded || !loaded.naturalWidth || !loaded.naturalHeight) {
+      return null;
+    }
+
+    const canvas = document.createElement("canvas");
+    canvas.width = loaded.naturalWidth;
+    canvas.height = loaded.naturalHeight;
+    const ctx = canvas.getContext("2d");
+    if (!ctx) return null;
+    ctx.drawImage(loaded, 0, 0);
+    return {
+      dataUrl: canvas.toDataURL("image/png"),
+      width: loaded.naturalWidth,
+      height: loaded.naturalHeight,
+    };
+  };
+
+  if (preferredUrl) {
+    const custom = await tryLoad(preferredUrl);
+    if (custom) return custom;
+  }
+  return tryLoad(DEFAULT_FALLBACK_LOGO);
+}
+
+async function renderCompanyCenteredHeader(
+  doc: import("jspdf").jsPDF,
+  params: {
+    empresa?: EmpresaConfig | null;
+    titulo: string;
+    subtitulo?: string;
+  }
+): Promise<number> {
+  const pageWidth = doc.internal.pageSize.getWidth();
+  const centerX = pageWidth / 2;
+  const empresa = params.empresa;
+  const nomeEmpresa = empresa?.nomeEmpresa?.trim() || "DS Transportes";
+  const cnpj = empresa?.cnpj?.trim() ? `CNPJ: ${empresa.cnpj.trim()}` : null;
+  const endereco = empresa?.enderecoCompleto?.trim() || null;
+  const contato = empresa?.telefoneContato?.trim()
+    ? `Contato: ${empresa.telefoneContato.trim()}`
+    : null;
+  const email = empresa?.emailInstitucional?.trim()
+    ? `E-mail: ${empresa.emailInstitucional.trim()}`
+    : null;
+
+  let cursorY = 10;
+
+  const logo = await loadLogoAsPngDataUrl(empresa?.logoUrl);
+  if (logo) {
+    const maxW = 36;
+    const maxH = 15;
+    const ratio = Math.min(maxW / logo.width, maxH / logo.height);
+    const drawW = Math.max(8, logo.width * ratio);
+    const drawH = Math.max(5, logo.height * ratio);
+    doc.addImage(
+      logo.dataUrl,
+      "PNG",
+      centerX - drawW / 2,
+      cursorY,
+      drawW,
+      drawH
+    );
+    cursorY += drawH + 4;
+  }
+
+  doc.setTextColor(11, 28, 38);
+  doc.setFont("helvetica", "bold");
+  doc.setFontSize(13);
+  doc.text(nomeEmpresa, centerX, cursorY, { align: "center" });
+  cursorY += 4.8;
+
+  doc.setFont("helvetica", "normal");
+  doc.setFontSize(8.5);
+  doc.setTextColor(71, 85, 105);
+
+  if (cnpj) {
+    doc.text(cnpj, centerX, cursorY, { align: "center" });
+    cursorY += 4;
+  }
+  if (endereco) {
+    const addrLines = doc.splitTextToSize(endereco, pageWidth - 32) as string[];
+    doc.text(addrLines, centerX, cursorY, { align: "center" });
+    cursorY += addrLines.length * 3.8;
+  }
+  const contactLine = [contato, email].filter(Boolean).join("   |   ");
+  if (contactLine) {
+    doc.text(contactLine, centerX, cursorY, { align: "center" });
+    cursorY += 4.5;
+  }
+
+  doc.setDrawColor(226, 232, 240);
+  doc.line(14, cursorY, pageWidth - 14, cursorY);
+  cursorY += 5.5;
+
+  doc.setTextColor(0, 122, 194);
+  doc.setFont("helvetica", "bold");
+  doc.setFontSize(11);
+  doc.text(params.titulo, centerX, cursorY, { align: "center" });
+  cursorY += 4.5;
+
+  doc.setTextColor(100, 116, 139);
+  doc.setFont("helvetica", "normal");
+  doc.setFontSize(8);
+  const emitidoEm = `Emitido em: ${formatDateTimeBR(new Date().toISOString())}`;
+  doc.text(
+    params.subtitulo ? `${params.subtitulo}   |   ${emitidoEm}` : emitidoEm,
+    centerX,
+    cursorY,
+    { align: "center" }
+  );
+  cursorY += 4.5;
+
+  return cursorY;
+}
 
 function escapeCsvCell(value: string | number | null | undefined): string {
   const str = String(value ?? "");
@@ -319,7 +455,8 @@ export function exportEnviadosToExcel(
 export async function exportEnviadosToPDF(
   rows: RegistroEnviado[],
   periodoLabel: string,
-  filenamePrefix = "ds-transportes-wms-enviados"
+  filenamePrefix = "ds-transportes-wms-enviados",
+  empresaConfig?: EmpresaConfig | null
 ): Promise<void> {
   const [{ jsPDF }, autoTableModule] = await Promise.all([
     import("jspdf"),
@@ -329,24 +466,14 @@ export async function exportEnviadosToPDF(
 
   const doc = new jsPDF({ orientation: "landscape", unit: "mm", format: "a4" });
 
-  // Cabeçalho institucional DS Transportes (#0B1C26)
-  doc.setFillColor(11, 28, 38);
-  doc.rect(0, 0, 297, 24, "F");
-  doc.setTextColor(0, 180, 216);
-  doc.setFontSize(14);
-  doc.setFont("helvetica", "bold");
-  doc.text("DS TRANSPORTES — REGISTRO OFICIAL DE ENVIADOS (WMS)", 14, 11);
-  doc.setTextColor(255, 255, 255);
-  doc.setFontSize(9);
-  doc.setFont("helvetica", "normal");
-  doc.text(
-    `Período: ${periodoLabel}   |   Total de NFs: ${rows.length}   |   Total de Volumes: ${rows.reduce((a, b) => a + b.quantidadeVolumes, 0)}   |   Gerado em: ${formatDateTimeBR(new Date().toISOString())}`,
-    14,
-    18
-  );
+  const startY = await renderCompanyCenteredHeader(doc, {
+    empresa: empresaConfig,
+    titulo: "REGISTRO OFICIAL DE ENVIADOS (WMS)",
+    subtitulo: `Período: ${periodoLabel}   |   NFs: ${rows.length}   |   Volumes: ${rows.reduce((a, b) => a + b.quantidadeVolumes, 0)}`,
+  });
 
   autoTable(doc, {
-    startY: 29,
+    startY: startY + 1,
     head: [
       [
         "NF",
@@ -377,6 +504,115 @@ export async function exportEnviadosToPDF(
   });
 
   doc.save(`${filenamePrefix}.pdf`);
+}
+
+export async function exportConsultaMercadoriaToPDF(params: {
+  empresaConfig?: EmpresaConfig | null;
+  notasFiscais: NotaFiscal[];
+  sessoes: SessaoConferencia[];
+  registrosEnviados: RegistroEnviado[];
+  searchQuery?: string;
+}): Promise<void> {
+  const [{ jsPDF }, autoTableModule] = await Promise.all([
+    import("jspdf"),
+    import("jspdf-autotable"),
+  ]);
+  const autoTable = autoTableModule.default;
+
+  const doc = new jsPDF({ orientation: "portrait", unit: "mm", format: "a4" });
+  const sessoesById = new Map(params.sessoes.map((s) => [s.id, s]));
+  const enviadosByNfId = new Map(
+    params.registrosEnviados.map((r) => [r.notaFiscalId, r])
+  );
+
+  const subtitulo = params.searchQuery?.trim()
+    ? `Filtro pesquisado: "${params.searchQuery.trim()}"   |   Registros: ${params.notasFiscais.length}`
+    : `Registros listados: ${params.notasFiscais.length}`;
+
+  const startY = await renderCompanyCenteredHeader(doc, {
+    empresa: params.empresaConfig,
+    titulo: "COMPROVANTE DE CONSULTA DE MERCADORIA",
+    subtitulo,
+  });
+
+  autoTable(doc, {
+    startY: startY + 1.5,
+    head: [
+      [
+        "Empresa que enviou (Emitente)",
+        "Código da NF",
+        "Data",
+        "Status da Mercadoria",
+      ],
+    ],
+    body: params.notasFiscais.map((nf) => {
+      const sesEnt = nf.sessaoEntradaId
+        ? sessoesById.get(nf.sessaoEntradaId)
+        : undefined;
+      const sesSai = nf.sessaoSaidaId
+        ? sessoesById.get(nf.sessaoSaidaId)
+        : undefined;
+      const regEnv = enviadosByNfId.get(nf.id);
+
+      const emitenteNome = nf.emitenteNomeFantasia
+        ? `${nf.emitenteRazaoSocial} (${nf.emitenteNomeFantasia})`
+        : nf.emitenteRazaoSocial;
+      const emitenteCell = `${emitenteNome}\nCNPJ: ${nf.emitenteCnpj}`;
+
+      const nfCell = `NF ${nf.numeroNf}\nChave: ${nf.chaveAcesso}`;
+
+      const dataEntradaStr = formatDateTimeBR(
+        sesEnt?.dataHoraInicio || nf.criadoEm
+      );
+      const dataSaidaRaw = regEnv?.dataSaida || nf.enviadaEm || sesSai?.dataHoraFim;
+      const hasExited =
+        nf.status === "ENVIADA" ||
+        Boolean(regEnv) ||
+        Boolean(nf.enviadaEm) ||
+        (nf.quantidadeVolumesEsperada > 0 &&
+          nf.quantidadeVolumesConferidaSaida >= nf.quantidadeVolumesEsperada);
+
+      const dataCell = hasExited && dataSaidaRaw
+        ? `Entrada: ${dataEntradaStr}\nSaída: ${formatDateTimeBR(dataSaidaRaw)}`
+        : `Entrada: ${dataEntradaStr}`;
+
+      const statusCell = hasExited ? "Já saiu para entrega" : "Aguardando envio";
+
+      return [emitenteCell, nfCell, dataCell, statusCell];
+    }),
+    styles: {
+      fontSize: 8,
+      cellPadding: 2.8,
+      lineColor: [226, 232, 240],
+      lineWidth: 0.25,
+      valign: "middle",
+    },
+    headStyles: {
+      fillColor: [11, 28, 38],
+      textColor: [255, 255, 255],
+      fontStyle: "bold",
+    },
+    alternateRowStyles: { fillColor: [244, 247, 249] },
+    columnStyles: {
+      0: { cellWidth: 52 },
+      1: { cellWidth: 62 },
+      2: { cellWidth: 38 },
+      3: { cellWidth: 30, fontStyle: "bold" },
+    },
+    didParseCell: (hookData) => {
+      if (hookData.section === "body" && hookData.column.index === 3) {
+        const text = String(hookData.cell.raw || "");
+        if (text === "Já saiu para entrega") {
+          hookData.cell.styles.textColor = [6, 95, 70];
+        } else {
+          hookData.cell.styles.textColor = [0, 122, 194];
+        }
+      }
+    },
+  });
+
+  const stamp = new Date().toISOString().slice(0, 10);
+  doc.save(`ds-transportes-consulta-mercadoria-${stamp}.pdf`);
 }
 
 function triggerDownload(blob: Blob, filename: string): void {

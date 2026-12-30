@@ -1,8 +1,11 @@
 import { z } from "zod";
 import { sanitizeDigits } from "@/lib/nfe-parser";
 import {
+  normalizeCnpjPostel,
   normalizeDriverNamePostel,
+  normalizePhonePostel,
   normalizePlatePostel,
+  normalizeSingleLinePostel,
   sanitizeBarcodeOrKeyPostel,
 } from "@/lib/postel";
 
@@ -85,4 +88,63 @@ export const createUserSchema = z.object({
   perfil: z.enum(["ADMIN", "AUTORIZADO_GESTAO", "CONFERENTE"]),
   senhaInicial: z.string().min(6, "Senha inicial deve ter ao menos 6 caracteres."),
   permissoes: permissoesUsuarioSchema,
+});
+
+export const empresaConfigSchema = z.object({
+  nomeEmpresa: z
+    .string()
+    .transform((v) => normalizeSingleLinePostel(v))
+    .pipe(
+      z
+        .string()
+        .min(2, "Informe o nome / razão social da empresa.")
+        .max(140, "Nome da empresa muito longo.")
+    ),
+  cnpj: z
+    .string()
+    .transform((v) => normalizeCnpjPostel(v))
+    .refine(
+      (v) => v === "" || (/^\d{2}\.\d{3}\.\d{3}\/\d{4}-\d{2}$/.test(v) && !/^(\d)\1{13}$/.test(v.replace(/\D/g, ""))),
+      "CNPJ inválido. Informe os 14 dígitos (com ou sem pontuação)."
+    ),
+  enderecoCompleto: z
+    .string()
+    .transform((v) => normalizeSingleLinePostel(v))
+    .pipe(z.string().max(260, "Endereço muito longo.")),
+  telefoneContato: z
+    .string()
+    .transform((v) => normalizePhonePostel(v))
+    .refine(
+      (v) => v === "" || v.replace(/\D/g, "").length >= 8,
+      "Telefone inválido. Informe DDD + número."
+    ),
+  emailInstitucional: z
+    .string()
+    .transform((v) => sanitizeBarcodeOrKeyPostel(v).toLowerCase())
+    .refine(
+      (v) => v === "" || z.string().email().safeParse(v).success,
+      "E-mail institucional inválido."
+    ),
+});
+
+export const reopenSessionSchema = z.object({
+  sessaoId: z.string().min(1, "Sessão inválida."),
+});
+
+export const removeCargaItemSchema = z.object({
+  itemId: z.string().min(1, "Item da planilha inválido."),
+  motivo: z
+    .string()
+    .transform((v) => normalizeSingleLinePostel(v))
+    .pipe(
+      z
+        .string()
+        .min(3, "Informe o motivo da remoção (mínimo 3 caracteres).")
+        .max(300, "Motivo muito longo.")
+    ),
+  adminEmail: z
+    .string()
+    .transform((v) => sanitizeBarcodeOrKeyPostel(v).toLowerCase())
+    .optional(),
+  adminPassword: z.string().optional(),
 });

@@ -91,6 +91,10 @@ export interface SessaoConferencia {
   observacoesDivergencia?: string | null;
   divergenciaConfirmadaPor?: string | null;
   divergenciaConfirmadaEm?: string | null;
+  fechadaEm?: string | null;
+  reabertaCount?: number;
+  reabertaPor?: string | null;
+  reabertaEm?: string | null;
   ativo: boolean;
 }
 
@@ -251,13 +255,53 @@ export interface ScanResult {
   bipagem?: Bipagem;
 }
 
+export interface EmpresaConfig {
+  id: string;
+  nomeEmpresa: string;
+  cnpj: string;
+  enderecoCompleto: string;
+  telefoneContato: string;
+  emailInstitucional: string;
+  logoUrl?: string | null;
+  logoStoragePath?: string | null;
+  atualizadoPor?: string | null;
+  atualizadoPorNome?: string | null;
+  atualizadoEm: string;
+}
+
+export interface ConferenciaCargaItem {
+  id: string;
+  sessaoId: string;
+  notaFiscalId: string;
+  numeroNf: string;
+  volumeId: string;
+  bipagemId?: string | null;
+  codigoBarras: string;
+  descricaoVolume: string;
+  conferenteId: string;
+  conferenteNome: string;
+  conferenteCodigo: string;
+  placaVeiculo: string;
+  motoristaNome: string;
+  metodoLeitura: MetodoLeitura;
+  adicionadoAposFechamento: boolean;
+  bipadoEm: string;
+  removido: boolean;
+  removidoEm?: string | null;
+  removidoPorAdmId?: string | null;
+  removidoPorAdmNome?: string | null;
+  removidoMotivo?: string | null;
+}
+
 export interface WmsStoreState {
   version: number;
+  empresaConfig: EmpresaConfig;
   usuarios: Usuario[];
   sessoes: SessaoConferencia[];
   notasFiscais: NotaFiscal[];
   volumes: VolumeNF[];
   bipagens: Bipagem[];
+  conferenciaCargaItens: ConferenciaCargaItem[];
   registrosEnviados: RegistroEnviado[];
   auditoriaLogs: AuditoriaLog[];
   alertasModalAckSessionId?: string | null;

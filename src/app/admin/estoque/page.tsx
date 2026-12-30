@@ -2,9 +2,11 @@
 
 import React, { useCallback, useMemo, useState } from "react";
 import {
+  AlertCircle,
   CheckCircle2,
   CheckSquare,
   Eye,
+  FileDown,
   Search,
   Send,
   Square,
@@ -21,19 +23,29 @@ import {
   runLaborIllusionSequence,
 } from "@/components/ux/LaborIllusionProgress";
 import { TactileButton } from "@/components/ux/TactileButton";
+import { exportConsultaMercadoriaToPDF } from "@/lib/export";
 import {
   computePrazoInfo,
   formatDateBR,
   formatPlate,
 } from "@/lib/nfe-parser";
 import { matchesPostelSearch } from "@/lib/postel";
-import { hasPermission } from "@/lib/security/permissions";
+import {
+  hasAnyAdminPermission,
+  hasPermission,
+} from "@/lib/security/permissions";
 import type { CorPrazo, NotaFiscal, StatusNF } from "@/types/wms";
 
 const AUTH_STEPS = [
   "Validando seleção de notas fiscais...",
   "Liberando cargas para conferência de saída...",
   "Registrando autorização em auditoria...",
+];
+
+const PDF_CONSULTA_STEPS = [
+  "Carregando dados e logo oficial da empresa...",
+  "Organizando emitente, NF, data e status...",
+  "Gerando comprovante PDF da consulta...",
 ];
 
 export default function EstoqueRastreioPage() {
@@ -59,8 +71,11 @@ export default function EstoqueRastreioPage() {
   const [deadlineDraft, setDeadlineDraft] = useState("");
   const [deadlineReason, setDeadlineReason] = useState("");
   const [selectedNfId, setSelectedNfId] = useState<string | null>(null);
+  const [exportingPdf, setExportingPdf] = useState(false);
+  const [pdfStepIdx, setPdfStepIdx] = useState(0);
 
   const canEditDeadlineOrBox = hasPermission(currentUser, "recebimentoPrazos");
+  const canDownloadConsultaPdf = hasAnyAdminPermission(currentUser);
 
   const activeStockNfs = useMemo(
     () =>
@@ -155,6 +170,35 @@ export default function EstoqueRastreioPage() {
 
   const filtered =
     statusFilter === "ENVIADA" ? filteredShipped : filteredActive;
+
+  const pdfConsultaResults = useMemo(() => {
+    if (statusFilter === "ENVIADA") return filteredShipped;
+    if (statusFilter === "TODOS" && query.trim()) {
+      return [...filteredActive, ...filteredShipped];
+    }
+    return filteredActive;
+  }, [statusFilter, query, filteredActive, filteredShipped]);
+
+  const handleDownloadConsultaPdf = async () => {
+    if (!canDownloadConsultaPdf || pdfConsultaResults.length === 0) return;
+    setExportingPdf(true);
+    try {
+      await runLaborIllusionSequence(
+        PDF_CONSULTA_STEPS.length,
+        setPdfStepIdx,
+        120
+      );
+      await exportConsultaMercadoriaToPDF({
+        empresaConfig: state.empresaConfig,
+        notasFiscais: pdfConsultaResults,
+        sessoes: state.sessoes,
+        registrosEnviados: state.registrosEnviados,
+        searchQuery: query,
+      });
+    } finally {
+      setExportingPdf(false);
+    }
+  };
 
   const selectedNf = useMemo(
     () =>
@@ -252,6 +296,14 @@ export default function EstoqueRastreioPage() {
           />
         )}
 
+        {exportingPdf && (
+          <LaborIllusionProgress
+            title="Gerando PDF da Consulta"
+            steps={PDF_CONSULTA_STEPS}
+            currentStepIndex={pdfStepIdx}
+          />
+        )}
+
         {feedback && !authorizing && (
           <div className="flex items-center gap-2 rounded-xl border border-[#10B981]/40 bg-[#D1FAE5] px-4 py-3 text-xs font-semibold text-[#065F46]">
             <CheckCircle2 className="h-4 w-4 text-[#10B981]" />
@@ -317,16 +369,45 @@ export default function EstoqueRastreioPage() {
               </select>
             </div>
 
-            <TactileButton
-              type="button"
-              disabled={selectedIds.length === 0 || authorizing}
-              onClick={() => void handleAuthorize()}
-              className="inline-flex h-9 items-center gap-1.5 rounded-xl bg-[#0095EB] px-3.5 text-xs font-bold text-white shadow hover:bg-[#007AC2] disabled:opacity-45"
-            >
-              <Send className="h-3.5 w-3.5" />
-              <span>Autorizar Envio ({selectedIds.length})</span>
-            </TactileButton>
+            <div className="flex flex-wrap items-center gap-2">
+              {canDownloadConsultaPdf && (
+                <TactileButton
+                  type="button"
+                  disabled={pdfConsultaResults.length === 0 || exportingPdf}
+                  onClick={() => void handleDownloadConsultaPdf()}
+                  className="inline-flex h-9 items-center gap-1.5 rounded-xl bg-[#0B1C26] px-3.5 text-xs font-bold text-white shadow hover:bg-[#132A38] disabled:cursor-not-allowed disabled:opacity-45"
+                >
+                  <FileDown className="h-3.5 w-3.5 text-[#00B4D8]" />
+                  <span>
+                    Baixar PDF da Consulta
+                    {pdfConsultaResults.length > 0
+                      ? ` (${pdfConsultaResults.length})`
+                      : ""}
+                  </span>
+                </TactileButton>
+              )}
+
+              <TactileButton
+                type="button"
+                disabled={selectedIds.length === 0 || authorizing}
+                onClick={() => void handleAuthorize()}
+                className="inline-flex h-9 items-center gap-1.5 rounded-xl bg-[#0095EB] px-3.5 text-xs font-bold text-white shadow hover:bg-[#007AC2] disabled:opacity-45"
+              >
+                <Send className="h-3.5 w-3.5" />
+                <span>Autorizar Envio ({selectedIds.length})</span>
+              </TactileButton>
+            </div>
           </div>
+
+          {canDownloadConsultaPdf && pdfConsultaResults.length === 0 && (
+            <div className="flex items-center gap-2 rounded-xl border border-[#F59E0B]/40 bg-[#FEF3C7]/60 px-3 py-2 text-xs font-semibold text-[#92400E]">
+              <AlertCircle className="h-4 w-4 shrink-0 text-[#F59E0B]" />
+              <span>
+                Produto não encontrado — possivelmente ainda não deu entrada no
+                galpão.
+              </span>
+            </div>
+          )}
         </div>
 
         {/* Lista de Estoque */}

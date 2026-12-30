@@ -95,7 +95,13 @@ export default function RegistroEnviadosPage() {
       await runLaborIllusionSequence(EXPORT_STEPS.length, setExportStepIdx, 140);
       if (kind === "CSV") exportEnviadosToCSV(filtered);
       else if (kind === "EXCEL") exportEnviadosToExcel(filtered);
-      else await exportEnviadosToPDF(filtered, periodoLabel);
+      else
+        await exportEnviadosToPDF(
+          filtered,
+          periodoLabel,
+          "ds-transportes-wms-enviados",
+          state.empresaConfig
+        );
     } finally {
       setExporting(null);
     }

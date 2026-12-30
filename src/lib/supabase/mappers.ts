@@ -6,6 +6,8 @@ import type {
   AuditoriaLog,
   AuxiliarSessao,
   Bipagem,
+  ConferenciaCargaItem,
+  EmpresaConfig,
   NotaFiscal,
   PerfilUsuario,
   RegistroEnviado,
@@ -13,6 +15,43 @@ import type {
   Usuario,
   VolumeNF,
 } from "@/types/wms";
+
+export const DEFAULT_EMPRESA_CONFIG: EmpresaConfig = {
+  id: "empresa-default",
+  nomeEmpresa: "DS Transportes",
+  cnpj: "",
+  enderecoCompleto: "",
+  telefoneContato: "",
+  emailInstitucional: "dstransportescap8@yahoo.com",
+  logoUrl: null,
+  logoStoragePath: null,
+  atualizadoPor: null,
+  atualizadoPorNome: null,
+  atualizadoEm: new Date(0).toISOString(),
+};
+
+export function mapEmpresaConfigRow(
+  row?: Record<string, unknown> | null
+): EmpresaConfig {
+  if (!row) return DEFAULT_EMPRESA_CONFIG;
+  return {
+    id: String(row.id ?? "empresa-default"),
+    nomeEmpresa: String(row.nome_empresa ?? "DS Transportes"),
+    cnpj: String(row.cnpj ?? ""),
+    enderecoCompleto: String(row.endereco_completo ?? ""),
+    telefoneContato: String(row.telefone_contato ?? ""),
+    emailInstitucional: String(row.email_institucional ?? ""),
+    logoUrl: row.logo_url ? String(row.logo_url) : null,
+    logoStoragePath: row.logo_storage_path
+      ? String(row.logo_storage_path)
+      : null,
+    atualizadoPor: row.atualizado_por ? String(row.atualizado_por) : null,
+    atualizadoPorNome: row.atualizado_por_nome
+      ? String(row.atualizado_por_nome)
+      : null,
+    atualizadoEm: String(row.atualizado_em ?? new Date().toISOString()),
+  };
+}
 
 export function mapUsuarioRow(row: Record<string, unknown>): Usuario {
   const email = String(row.email ?? "").trim().toLowerCase();
@@ -81,6 +120,10 @@ export function mapSessaoRow(
     divergenciaConfirmadaEm: row.divergencia_confirmada_em
       ? String(row.divergencia_confirmada_em)
       : null,
+    fechadaEm: row.fechada_em ? String(row.fechada_em) : null,
+    reabertaCount: Number(row.reaberta_count ?? 0),
+    reabertaPor: row.reaberta_por ? String(row.reaberta_por) : null,
+    reabertaEm: row.reaberta_em ? String(row.reaberta_em) : null,
     ativo: row.ativo !== false,
   };
 }
@@ -287,5 +330,37 @@ export function mapAuditoriaRow(row: Record<string, unknown>): AuditoriaLog {
       (row.dados_anteriores as Record<string, unknown> | null) ?? null,
     dadosNovos: (row.dados_novos as Record<string, unknown> | null) ?? null,
     criadoEm: String(row.criado_em ?? ""),
+  };
+}
+
+export function mapConferenciaCargaItemRow(
+  row: Record<string, unknown>
+): ConferenciaCargaItem {
+  return {
+    id: String(row.id),
+    sessaoId: String(row.sessao_id),
+    notaFiscalId: String(row.nota_fiscal_id),
+    numeroNf: String(row.numero_nf ?? ""),
+    volumeId: String(row.volume_id),
+    bipagemId: row.bipagem_id ? String(row.bipagem_id) : null,
+    codigoBarras: String(row.codigo_barras ?? ""),
+    descricaoVolume: String(row.descricao_volume ?? ""),
+    conferenteId: String(row.conferente_id),
+    conferenteNome: String(row.conferente_nome ?? ""),
+    conferenteCodigo: String(row.conferente_codigo ?? ""),
+    placaVeiculo: String(row.placa_veiculo ?? ""),
+    motoristaNome: String(row.motorista_nome ?? ""),
+    metodoLeitura: (row.metodo_leitura as ConferenciaCargaItem["metodoLeitura"]) ?? "CAMERA",
+    adicionadoAposFechamento: Boolean(row.adicionado_apos_fechamento),
+    bipadoEm: String(row.bipado_em ?? ""),
+    removido: Boolean(row.removido),
+    removidoEm: row.removido_em ? String(row.removido_em) : null,
+    removidoPorAdmId: row.removido_por_adm_id
+      ? String(row.removido_por_adm_id)
+      : null,
+    removidoPorAdmNome: row.removido_por_adm_nome
+      ? String(row.removido_por_adm_nome)
+      : null,
+    removidoMotivo: row.removido_motivo ? String(row.removido_motivo) : null,
   };
 }

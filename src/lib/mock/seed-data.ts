@@ -7,6 +7,7 @@ import {
 import type {
   AuditoriaLog,
   Bipagem,
+  ConferenciaCargaItem,
   NotaFiscal,
   RegistroEnviado,
   SessaoConferencia,
@@ -763,13 +764,54 @@ export function createInitialSeedState(now = new Date()): WmsStoreState {
     },
   ];
 
+  const conferenciaCargaItens: ConferenciaCargaItem[] = bipagens
+    .filter((b) => b.tipoOperacao === "ENTRADA" && !b.estornado)
+    .map((b) => {
+      const ses = sessoes.find((s) => s.id === b.sessaoId);
+      const vol = volumes.find((v) => v.id === b.volumeId);
+      return {
+        id: `citem-${b.id}`,
+        sessaoId: b.sessaoId,
+        notaFiscalId: b.notaFiscalId,
+        numeroNf: b.numeroNf,
+        volumeId: b.volumeId,
+        bipagemId: b.id,
+        codigoBarras: b.codigoBarrasLido,
+        descricaoVolume:
+          vol?.descricaoEtiqueta ?? `Volume NF ${b.numeroNf}`,
+        conferenteId: b.conferenteId,
+        conferenteNome: b.conferenteNome,
+        conferenteCodigo: b.conferenteCodigo,
+        placaVeiculo: ses?.placaVeiculo ?? "-",
+        motoristaNome: ses?.motoristaNome ?? "-",
+        metodoLeitura: b.metodoLeitura,
+        adicionadoAposFechamento: false,
+        bipadoEm: b.bipadoEm,
+        removido: false,
+      };
+    });
+
   return {
     version: 1,
+    empresaConfig: {
+      id: "empresa-ds-01",
+      nomeEmpresa: "DS Transportes",
+      cnpj: "",
+      enderecoCompleto: "",
+      telefoneContato: "",
+      emailInstitucional: "dstransportescap8@yahoo.com",
+      logoUrl: null,
+      logoStoragePath: null,
+      atualizadoPor: "usr-adm-01",
+      atualizadoPorNome: "Administrador Master — DS Transportes",
+      atualizadoEm: now.toISOString(),
+    },
     usuarios,
     sessoes,
     notasFiscais,
     volumes,
     bipagens,
+    conferenciaCargaItens,
     registrosEnviados,
     auditoriaLogs,
   };

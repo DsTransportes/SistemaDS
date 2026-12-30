@@ -39,6 +39,20 @@ export default function ConferenteHomePage() {
     );
   }, [state.sessoes, currentUser]);
 
+  const recentClosedEntrySessions = useMemo(() => {
+    if (!currentUser) return [];
+    return state.sessoes
+      .filter(
+        (s) =>
+          s.ativo &&
+          s.tipoOperacao === "ENTRADA" &&
+          (s.status === "FINALIZADA" ||
+            s.status === "FINALIZADA_COM_DIVERGENCIA") &&
+          userCanAccessSession(currentUser, s)
+      )
+      .slice(0, 6);
+  }, [state.sessoes, currentUser]);
+
   const authorizedOutboundNfs = useMemo(
     () =>
       state.notasFiscais.filter(
@@ -177,6 +191,49 @@ export default function ConferenteHomePage() {
                   </Link>
                 );
               })}
+            </div>
+          )}
+
+          {canEntrada && recentClosedEntrySessions.length > 0 && (
+            <div className="border-t border-[#E2E8F0] pt-4 space-y-2.5">
+              <div className="flex items-center justify-between">
+                <h3 className="text-xs font-bold uppercase tracking-wider text-[#64748B]">
+                  Planilhas de Carga Fechadas (Reabrir p/ Adicionar)
+                </h3>
+                <span className="text-[11px] font-semibold text-[#007AC2]">
+                  {recentClosedEntrySessions.length} recente(s)
+                </span>
+              </div>
+              <div className="space-y-2">
+                {recentClosedEntrySessions.map((ses) => {
+                  const itemsCount = state.conferenciaCargaItens.filter(
+                    (i) => i.sessaoId === ses.id && !i.removido
+                  ).length;
+                  return (
+                    <Link
+                      key={ses.id}
+                      href={`/conferente/entrada/${ses.id}`}
+                      className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[#E2E8F0] bg-white px-3.5 py-2.5 text-xs transition hover:border-[#0095EB] hover:bg-[#E6F4FD]/40"
+                    >
+                      <div className="space-y-0.5">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="font-mono font-bold text-[#0B1C26]">
+                            {ses.codigoSessao}
+                          </span>
+                          <SessaoStatusBadge status={ses.status} />
+                        </div>
+                        <p className="text-[11px] text-[#64748B]">
+                          <strong>{formatPlate(ses.placaVeiculo)}</strong> •{" "}
+                          {ses.motoristaNome} • {itemsCount} item(ns) na planilha
+                        </p>
+                      </div>
+                      <span className="font-bold text-[#0095EB]">
+                        Ver Planilha / Reabrir →
+                      </span>
+                    </Link>
+                  );
+                })}
+              </div>
             </div>
           )}
         </div>

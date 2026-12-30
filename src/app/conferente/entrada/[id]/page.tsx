@@ -7,6 +7,7 @@ import {
   CheckCircle2,
   Clock,
   Flag,
+  PlusCircle,
   ShieldAlert,
   Truck,
   UserPlus,
@@ -14,12 +15,14 @@ import {
   Zap,
 } from "lucide-react";
 import { AppShell } from "@/components/layout/AppShell";
+import { AdminRemovalAuthModal } from "@/components/modals/AdminRemovalAuthModal";
 import { useWms } from "@/components/providers/WmsProvider";
 import {
   BarcodeCameraScanner,
   type SimulatedBarcodeOption,
 } from "@/components/scanner/BarcodeCameraScanner";
 import { NfStatusBadge, SessaoStatusBadge } from "@/components/ui/StatusBadge";
+import { ConferenciaCargaSheet } from "@/components/wms/ConferenciaCargaSheet";
 import {
   LaborIllusionProgress,
   runLaborIllusionSequence,
@@ -35,7 +38,11 @@ import {
   playSuccessBeep,
 } from "@/lib/audio";
 import { formatDateTimeBR, formatPlate } from "@/lib/nfe-parser";
-import type { MetodoLeitura, NotaFiscal } from "@/types/wms";
+import type {
+  ConferenciaCargaItem,
+  MetodoLeitura,
+  NotaFiscal,
+} from "@/types/wms";
 
 const CLOSE_STEPS = [
   "Consolidando volumes bipados...",
@@ -48,10 +55,13 @@ export default function BipagemEntradaPage() {
   const router = useRouter();
   const {
     state,
+    currentUser,
     addAuxiliary,
     scanBarcode,
     attachUnknownBarcodeToPendingNf,
     finishEntrySession,
+    reopenEntrySession,
+    removeCargaItemWithAdm,
   } = useWms();
 
   const sessao = state.sessoes.find((s) => s.id === params.id);
@@ -63,12 +73,10 @@ export default function BipagemEntradaPage() {
     const nfIds = new Set(sessionNfs.map((n) => n.id));
     return state.volumes.filter((v) => nfIds.has(v.notaFiscalId));
   }, [state.volumes, sessionNfs]);
-  const sessionScans = useMemo(
+  const sessionCargaItems = useMemo(
     () =>
-      state.bipagens
-        .filter((b) => b.sessaoId === params.id && b.tipoOperacao === "ENTRADA")
-        .slice(0, 12),
-    [state.bipagens, params.id]
+      state.conferenciaCargaItens.filter((c) => c.sessaoId === params.id),
+    [state.conferenciaCargaItens, params.id]
   );
 
   const [lastBanner, setLastBanner] = useState<{
@@ -95,6 +103,10 @@ export default function BipagemEntradaPage() {
     code: string;
     targetNfId: string;
   } | null>(null);
+
+  const [reopening, setReopening] = useState(false);
+  const [itemPendingRemoval, setItemPendingRemoval] =
+    useState<ConferenciaCargaItem | null>(null);
 
   const simulatedOptions: SimulatedBarcodeOption[] = useMemo(() => {
     const pendingVols = sessionVolumes.filter((v) => !v.conferidoEntrada);
@@ -139,11 +151,12 @@ export default function BipagemEntradaPage() {
         key: (prev?.key ?? 0) + 1,
       }));
 
-      const pendingNf = sessionNfs.find(
-        (n) => n.origemDados === "PENDENTE_CONSULTA"
-      );
-      if (res.code === "VOLUME_NOT_IN_SESSION" && pendingNf) {
-        setPendingBarcodePrompt({ code, targetNfId: pendingNf.id });
+      const isReopened = (sessao.reabertaCount ?? 0) > 0;
+      const candidateNf =
+        sessionNfs.find((n) => n.origemDados === "PENDENTE_CONSULTA") ||
+        (isReopened ? sessionNfs[0] : undefined);
+      if (res.code === "VOLUME_NOT_IN_SESSION" && candidateNf) {
+        setPendingBarcodePrompt({ code, targetNfId: candidateNf.id });
       }
       return;
     }
@@ -231,6 +244,34 @@ export default function BipagemEntradaPage() {
     if (res.ok) {
       setDivergenceModal(null);
       router.push("/conferente");
+    }
+  };
+
+  const handleReopenSession = async () => {
+    if (!sessao) return;
+    setReopening(true);
+    try {
+      const res = await reopenEntrySession(sessao.id);
+      if (!res.ok) {
+        playErrorBuzz();
+        setLastBanner((prev) => ({
+          tone: "danger",
+          title: "Não foi possível reabrir",
+          detail: res.message || "Falha ao reabrir conferência.",
+          key: (prev?.key ?? 0) + 1,
+        }));
+        return;
+      }
+      playSuccessBeep();
+      setLastBanner((prev) => ({
+        tone: "success",
+        title: "Conferência Reaberta (Append-Only)",
+        detail:
+          "Inclusão liberada para bipar produtos faltantes. Exclusões seguem bloqueadas sem autorização ADM.",
+        key: (prev?.key ?? 0) + 1,
+      }));
+    } finally {
+      setReopening(false);
     }
   };
 
@@ -330,6 +371,39 @@ export default function BipagemEntradaPage() {
           )}
         </div>
 
+        {isFinished && (
+          <div className="rounded-2xl border border-[#0095EB]/35 bg-[#E6F4FD] p-4 shadow-2xs flex flex-wrap items-center justify-between gap-3">
+            <div className="space-y-0.5 text-xs">
+              <p className="font-bold text-[#0B1C26]">
+                Conferência fechada ({sessao.status === "FINALIZADA_COM_DIVERGENCIA" ? "Com divergência" : "100% conferida"})
+                {sessao.fechadaEm ? ` em ${formatDateTimeBR(sessao.fechadaEm)}` : ""}
+              </p>
+              <p className="text-[#475569]">
+                Ficou algum produto para trás? Reabra em modo append-only apenas para incluir novos itens.
+              </p>
+            </div>
+            <TactileButton
+              type="button"
+              disabled={reopening}
+              onClick={() => void handleReopenSession()}
+              className="inline-flex h-10 items-center gap-1.5 rounded-xl bg-[#0095EB] px-4 text-xs font-bold text-white shadow hover:bg-[#007AC2] disabled:opacity-50"
+            >
+              <PlusCircle className="h-4 w-4" />
+              <span>
+                {reopening ? "Reabrindo..." : "Reabrir para Adicionar Produtos"}
+              </span>
+            </TactileButton>
+          </div>
+        )}
+
+        {!isFinished && (sessao.reabertaCount ?? 0) > 0 && (
+          <div className="rounded-xl border border-[#F59E0B]/40 bg-[#FEF3C7]/75 px-4 py-2.5 text-xs font-semibold text-[#92400E]">
+            Sessão reaberta ({sessao.reabertaCount}x) exclusivamente para
+            adicionar produtos faltantes. Novos itens serão marcados na
+            auditoria e na planilha.
+          </div>
+        )}
+
         {!isFinished && (
           <BarcodeCameraScanner
             title="Câmera de Bipagem de Volumes"
@@ -374,7 +448,7 @@ export default function BipagemEntradaPage() {
           <div className="rounded-xl border border-[#F59E0B]/40 bg-[#FEF3C7] p-4 text-xs space-y-2">
             <p className="font-bold text-[#92400E]">
               Etiqueta <code className="font-mono">{pendingBarcodePrompt.code}</code>{" "}
-              não pré-cadastrada. Vincular à NF &quot;Pendente de consulta&quot;?
+              não pré-cadastrada. Vincular e incluir na NF da sessão?
             </p>
             <div className="flex flex-wrap gap-2">
               <select
@@ -387,7 +461,11 @@ export default function BipagemEntradaPage() {
                 className="h-9 rounded-lg border border-[#F59E0B]/40 bg-white px-2.5 text-xs"
               >
                 {sessionNfs
-                  .filter((n) => n.origemDados === "PENDENTE_CONSULTA")
+                  .filter(
+                    (n) =>
+                      (sessao.reabertaCount ?? 0) > 0 ||
+                      n.origemDados === "PENDENTE_CONSULTA"
+                  )
                   .map((n) => (
                     <option key={n.id} value={n.id}>
                       NF {n.numeroNf} ({n.quantidadeVolumesConferidaEntrada}/
@@ -520,35 +598,14 @@ export default function BipagemEntradaPage() {
           </div>
         </div>
 
-        {sessionScans.length > 0 && (
-          <div className="rounded-2xl border border-[#E2E8F0] bg-white p-4 shadow-xs">
-            <h3 className="text-xs font-bold uppercase tracking-wider text-[#64748B] mb-2">
-              Histórico de Bipagens em Tempo Real
-            </h3>
-            <div className="divide-y divide-slate-100 text-xs">
-              {sessionScans.map((b) => (
-                <div
-                  key={b.id}
-                  className="flex flex-wrap items-center justify-between gap-2 py-1.5"
-                >
-                  <div>
-                    <span className="font-mono font-bold text-[#0B1C26]">
-                      {b.codigoBarrasLido}
-                    </span>{" "}
-                    <span className="text-[#64748B]">(NF {b.numeroNf})</span>
-                  </div>
-                  <div className="text-[#64748B]">
-                    {b.conferenteNome}{" "}
-                    <span className="font-mono font-semibold text-[#007AC2]">
-                      ({b.conferenteCodigo})
-                    </span>{" "}
-                    • {new Date(b.bipadoEm).toLocaleTimeString("pt-BR")}
-                  </div>
-                </div>
-              ))}
-            </div>
-          </div>
-        )}
+        <ConferenciaCargaSheet
+          sessao={sessao}
+          items={sessionCargaItems}
+          currentUser={currentUser}
+          reopening={reopening}
+          onReopen={isFinished ? handleReopenSession : undefined}
+          onRequestRemove={(item) => setItemPendingRemoval(item)}
+        />
 
         {closingProgress && (
           <LaborIllusionProgress
@@ -566,7 +623,7 @@ export default function BipagemEntradaPage() {
             className="flex h-12 w-full items-center justify-center gap-2 rounded-xl bg-[#0B1C26] text-sm font-bold text-white shadow hover:bg-[#132A38] disabled:opacity-60"
           >
             <Flag className="h-4 w-4 text-[#00B4D8]" />
-            <span>Encerrar Conferência da Descarga</span>
+            <span>Fechar Conferência da Carga</span>
           </TactileButton>
         )}
       </div>
@@ -649,12 +706,33 @@ export default function BipagemEntradaPage() {
                 onClick={() => void confirmDivergenceClose()}
                 className="rounded-xl bg-[#EF4444] px-4 py-2 text-xs font-bold text-white hover:bg-rose-600 disabled:opacity-50"
               >
-                Confirmar Divergência e Encerrar
+                Confirmar Divergência e Fechar
               </TactileButton>
             </div>
           </div>
         </div>
       )}
+
+      <AdminRemovalAuthModal
+        item={itemPendingRemoval}
+        currentUser={currentUser}
+        onClose={() => setItemPendingRemoval(null)}
+        onConfirm={async (removeParams) => {
+          const r = await removeCargaItemWithAdm(removeParams);
+          if (r.ok) {
+            playSuccessBeep();
+            setLastBanner((prev) => ({
+              tone: "success",
+              title: "Remoção Autorizada pelo ADM",
+              detail: r.message || "Item removido da planilha com log.",
+              key: (prev?.key ?? 0) + 1,
+            }));
+          } else {
+            playErrorBuzz();
+          }
+          return r;
+        }}
+      />
     </AppShell>
   );
 }

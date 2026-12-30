@@ -7,6 +7,8 @@ import {
 import {
   mapAuditoriaRow,
   mapBipagemRow,
+  mapConferenciaCargaItemRow,
+  mapEmpresaConfigRow,
   mapEnviadoRow,
   mapNotaFiscalRow,
   mapSessaoRow,
@@ -60,15 +62,18 @@ export async function fetchScopedSupabaseContext() {
   const canViewAudit = hasPermission(currentUser, "auditoriaVer");
 
   const [
+    empresaRes,
     usuariosRes,
     sessoesRes,
     auxRes,
     nfsRes,
     volsRes,
     bipsRes,
+    cargaRes,
     envRes,
     audRes,
   ] = await Promise.all([
+    supabase.from("empresa_config").select("*").limit(1).maybeSingle(),
     canListUsers
       ? supabase
           .from("usuarios")
@@ -100,6 +105,11 @@ export async function fetchScopedSupabaseContext() {
       .eq("estornado", false)
       .order("bipado_em", { ascending: false })
       .limit(300),
+    supabase
+      .from("conferencia_carga_itens")
+      .select("*")
+      .order("bipado_em", { ascending: false })
+      .limit(800),
     canViewSent
       ? supabase
           .from("registros_enviados")
@@ -134,11 +144,17 @@ export async function fetchScopedSupabaseContext() {
     notasFiscais.map((n) => [n.id, n])
   );
 
+  const empresaConfig = mapEmpresaConfigRow(
+    (empresaRes.data ?? null) as Record<string, unknown> | null
+  );
   const volumes = (volsRes.data ?? []).map((r) =>
     mapVolumeRow(r as Record<string, unknown>, usersById)
   );
   const bipagens = (bipsRes.data ?? []).map((r) =>
     mapBipagemRow(r as Record<string, unknown>, nfsById)
+  );
+  const conferenciaCargaItens = (cargaRes.data ?? []).map((r) =>
+    mapConferenciaCargaItemRow(r as Record<string, unknown>)
   );
   const registrosEnviados = (envRes.data ?? []).map((r) =>
     mapEnviadoRow(r as Record<string, unknown>)
@@ -149,11 +165,13 @@ export async function fetchScopedSupabaseContext() {
 
   const state: WmsStoreState = {
     version: 1,
+    empresaConfig,
     usuarios,
     sessoes,
     notasFiscais,
     volumes,
     bipagens,
+    conferenciaCargaItens,
     registrosEnviados,
     auditoriaLogs,
   };

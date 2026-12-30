@@ -10,6 +10,7 @@ import {
   ArchiveRestore,
   BellRing,
   Boxes,
+  Building2,
   ChevronLeft,
   FileClock,
   Home,
@@ -139,7 +140,7 @@ export function AppShell({
     label: string;
     shortLabel: string;
     icon: typeof Activity;
-    perm: PermissaoKey;
+    perm?: PermissaoKey;
     badge?: number;
     badgeTone?: string;
   }> = [
@@ -198,10 +199,16 @@ export function AppShell({
       icon: FileClock,
       perm: "auditoriaVer",
     },
+    {
+      href: "/admin/empresa",
+      label: "Dados da Empresa",
+      shortLabel: "Empresa",
+      icon: Building2,
+    },
   ];
 
   const visibleAdminNav = adminNav.filter((item) =>
-    hasPermission(currentUser, item.perm)
+    item.perm ? hasPermission(currentUser, item.perm) : userHasAdminAccess
   );
   const firstAdminRoute = visibleAdminNav[0]?.href ?? "/admin/monitoramento";
   const canViewAlertsHeader =
