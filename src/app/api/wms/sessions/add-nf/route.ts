@@ -6,6 +6,7 @@ import {
   ensureSupabaseApiContext,
   writeServerAuditLog,
 } from "@/lib/supabase/api-helpers";
+import { resolveTreeLinksForNfKeyInSupabase } from "@/lib/supabase/tree-persistence";
 
 const parsedNfBodySchema = z.object({
   chaveAcesso: nfeChaveSchema,
@@ -25,6 +26,7 @@ const parsedNfBodySchema = z.object({
   origemDados: z
     .enum([
       "XML_UPLOAD",
+      "PDF_FALLBACK",
       "EXTERNAL_API",
       "MOCK",
       "PENDENTE_XML",
@@ -40,6 +42,8 @@ const parsedNfBodySchema = z.object({
   transportadoraCnpj: z.string().nullable().optional(),
   transportadoraNome: z.string().nullable().optional(),
   dsTransportesConstaNaNota: z.boolean().nullable().optional(),
+  mdfeId: z.string().uuid().nullable().optional(),
+  cteId: z.string().uuid().nullable().optional(),
   itens: z
     .array(
       z.object({
@@ -148,9 +152,16 @@ export async function POST(request: Request) {
     );
   }
 
+  const treeLinks = await resolveTreeLinksForNfKeyInSupabase(
+    admin,
+    nf.chaveAcesso
+  );
+  const resolvedCteId = nf.cteId ?? treeLinks.cteId;
+  const resolvedMdfeId = nf.mdfeId ?? treeLinks.mdfeId;
+
   const { data: existingNf } = await admin
     .from("notas_fiscais")
-    .select("id, numero_nf, status, sessao_entrada_id")
+    .select("id, numero_nf, status, sessao_entrada_id, cte_id, mdfe_id")
     .eq("chave_acesso", nf.chaveAcesso)
     .maybeSingle();
 
@@ -176,6 +187,8 @@ export async function POST(request: Request) {
       .update({
         sessao_entrada_id: sessaoId,
         status: "EM_CONFERENCIA",
+        cte_id: existingNf.cte_id ?? resolvedCteId,
+        mdfe_id: existingNf.mdfe_id ?? resolvedMdfeId,
       })
       .eq("id", existingNf.id);
 
@@ -227,6 +240,8 @@ export async function POST(request: Request) {
       transportadora_nome: nf.transportadoraNome ?? null,
       ds_transportes_consta_na_nota: nf.dsTransportesConstaNaNota ?? null,
       sessao_entrada_id: sessaoId,
+      cte_id: resolvedCteId,
+      mdfe_id: resolvedMdfeId,
       quantidade_volumes_esperada: nf.quantidadeVolumesEsperada,
       quantidade_volumes_conferida_entrada: 0,
       quantidade_volumes_conferida_saida: 0,

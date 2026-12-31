@@ -8,8 +8,11 @@ import {
   mapAuditoriaRow,
   mapBipagemRow,
   mapConferenciaCargaItemRow,
+  mapCteDocumentoRow,
+  mapDocumentoVinculadoRow,
   mapEmpresaConfigRow,
   mapEnviadoRow,
+  mapMdfeDocumentoRow,
   mapNfItemRow,
   mapNotaFiscalRow,
   mapSessaoRow,
@@ -72,6 +75,9 @@ export async function fetchScopedSupabaseContext() {
     volsRes,
     bipsRes,
     cargaRes,
+    mdfeRes,
+    cteRes,
+    docVincRes,
     envRes,
     audRes,
   ] = await Promise.all([
@@ -118,6 +124,24 @@ export async function fetchScopedSupabaseContext() {
       .select("*")
       .order("bipado_em", { ascending: false })
       .limit(800),
+    supabase
+      .from("mdfe_documentos")
+      .select("*")
+      .eq("ativo", true)
+      .order("criado_em", { ascending: false })
+      .limit(200),
+    supabase
+      .from("cte_documentos")
+      .select("*")
+      .eq("ativo", true)
+      .order("criado_em", { ascending: false })
+      .limit(400),
+    supabase
+      .from("documentos_vinculados")
+      .select("*")
+      .eq("ativo", true)
+      .order("criado_em", { ascending: false })
+      .limit(1200),
     canViewSent
       ? supabase
           .from("registros_enviados")
@@ -167,6 +191,15 @@ export async function fetchScopedSupabaseContext() {
   const conferenciaCargaItens = (cargaRes.data ?? []).map((r) =>
     mapConferenciaCargaItemRow(r as Record<string, unknown>)
   );
+  const mdfeDocumentos = (mdfeRes.data ?? []).map((r) =>
+    mapMdfeDocumentoRow(r as Record<string, unknown>)
+  );
+  const cteDocumentos = (cteRes.data ?? []).map((r) =>
+    mapCteDocumentoRow(r as Record<string, unknown>)
+  );
+  const documentosVinculados = (docVincRes.data ?? []).map((r) =>
+    mapDocumentoVinculadoRow(r as Record<string, unknown>)
+  );
   const registrosEnviados = (envRes.data ?? []).map((r) =>
     mapEnviadoRow(r as Record<string, unknown>)
   );
@@ -184,6 +217,9 @@ export async function fetchScopedSupabaseContext() {
     volumes,
     bipagens,
     conferenciaCargaItens,
+    mdfeDocumentos,
+    cteDocumentos,
+    documentosVinculados,
     registrosEnviados,
     auditoriaLogs,
   };

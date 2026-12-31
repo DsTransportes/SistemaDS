@@ -1,6 +1,8 @@
 import { formatDateBR, formatDateTimeBR } from "@/lib/nfe-parser";
 import type {
+  CteDocumento,
   EmpresaConfig,
+  MdfeDocumento,
   NotaFiscal,
   RegistroEnviado,
   SessaoConferencia,
@@ -511,6 +513,8 @@ export async function exportConsultaMercadoriaToPDF(params: {
   notasFiscais: NotaFiscal[];
   sessoes: SessaoConferencia[];
   registrosEnviados: RegistroEnviado[];
+  cteDocumentos?: CteDocumento[];
+  mdfeDocumentos?: MdfeDocumento[];
   searchQuery?: string;
 }): Promise<void> {
   const [{ jsPDF }, autoTableModule] = await Promise.all([
@@ -523,6 +527,12 @@ export async function exportConsultaMercadoriaToPDF(params: {
   const sessoesById = new Map(params.sessoes.map((s) => [s.id, s]));
   const enviadosByNfId = new Map(
     params.registrosEnviados.map((r) => [r.notaFiscalId, r])
+  );
+  const ctesById = new Map(
+    (params.cteDocumentos ?? []).map((c) => [c.id, c])
+  );
+  const mdfesById = new Map(
+    (params.mdfeDocumentos ?? []).map((m) => [m.id, m])
   );
 
   const subtitulo = params.searchQuery?.trim()
@@ -559,7 +569,22 @@ export async function exportConsultaMercadoriaToPDF(params: {
         : nf.emitenteRazaoSocial;
       const emitenteCell = `${emitenteNome}\nCNPJ: ${nf.emitenteCnpj}`;
 
-      const nfCell = `NF ${nf.numeroNf}\nChave: ${nf.chaveAcesso}`;
+      const cteDoc = nf.cteId ? ctesById.get(nf.cteId) : undefined;
+      const mdfeDoc = nf.mdfeId ? mdfesById.get(nf.mdfeId) : undefined;
+      const docTreeRefs = [
+        cteDoc
+          ? `CT-e: ${cteDoc.numero.replace(/^0+/, "") || cteDoc.numero}`
+          : null,
+        mdfeDoc
+          ? `MDF-e: ${mdfeDoc.numero.replace(/^0+/, "") || mdfeDoc.numero}`
+          : null,
+      ]
+        .filter(Boolean)
+        .join(" | ");
+
+      const nfCell = docTreeRefs
+        ? `NF ${nf.numeroNf}\nChave: ${nf.chaveAcesso}\n${docTreeRefs}`
+        : `NF ${nf.numeroNf}\nChave: ${nf.chaveAcesso}`;
 
       const dataEntradaStr = formatDateTimeBR(
         sesEnt?.dataHoraInicio || nf.criadoEm

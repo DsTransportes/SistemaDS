@@ -12,6 +12,7 @@ import {
   ensureSupabaseApiContext,
   writeServerAuditLog,
 } from "@/lib/supabase/api-helpers";
+import { resolveTreeLinksForNfKeyInSupabase } from "@/lib/supabase/tree-persistence";
 import type { NFeParsedData, ParsedNFeItemInput } from "@/types/wms";
 
 async function persistEtapa1NfInSupabase(params: {
@@ -31,6 +32,17 @@ async function persistEtapa1NfInSupabase(params: {
 
   if (existingNf) {
     const nfId = String(existingNf.id);
+    const treeLinks = await resolveTreeLinksForNfKeyInSupabase(
+      admin,
+      nf.chaveAcesso
+    );
+    const nextCteId = existingNf.cte_id
+      ? String(existingNf.cte_id)
+      : treeLinks.cteId;
+    const nextMdfeId = existingNf.mdfe_id
+      ? String(existingNf.mdfe_id)
+      : treeLinks.mdfeId;
+
     if (
       String(existingNf.status ?? "") === "AGUARDANDO_INICIO" &&
       ["PENDENTE_XML", "PENDENTE_CONSULTA"].includes(String(existingNf.origem_dados ?? "")) &&
@@ -49,6 +61,8 @@ async function persistEtapa1NfInSupabase(params: {
           origem_dados: nf.origemDados,
           status_consulta: derivedStatusConsulta,
           quantidade_volumes_esperada: nf.quantidadeVolumesEsperada,
+          cte_id: nextCteId,
+          mdfe_id: nextMdfeId,
         })
         .eq("id", nfId);
 
@@ -76,9 +90,22 @@ async function persistEtapa1NfInSupabase(params: {
           );
         }
       }
+    } else if (nextCteId !== existingNf.cte_id || nextMdfeId !== existingNf.mdfe_id) {
+      await admin
+        .from("notas_fiscais")
+        .update({
+          cte_id: nextCteId,
+          mdfe_id: nextMdfeId,
+        })
+        .eq("id", nfId);
     }
     return nfId;
   }
+
+  const treeLinks = await resolveTreeLinksForNfKeyInSupabase(
+    admin,
+    nf.chaveAcesso
+  );
 
   const { data: createdNf, error: insErr } = await admin
     .from("notas_fiscais")
@@ -102,6 +129,8 @@ async function persistEtapa1NfInSupabase(params: {
       transportadora_nome: nf.transportadoraNome ?? null,
       ds_transportes_consta_na_nota: nf.dsTransportesConstaNaNota ?? null,
       sessao_entrada_id: null,
+      cte_id: nf.cteId ?? treeLinks.cteId,
+      mdfe_id: nf.mdfeId ?? treeLinks.mdfeId,
       quantidade_volumes_esperada: nf.quantidadeVolumesEsperada,
       quantidade_volumes_conferida_entrada: 0,
       quantidade_volumes_conferida_saida: 0,
@@ -300,6 +329,8 @@ export async function POST(request: Request) {
           (existingNf.status_consulta as NFeParsedData["statusConsulta"]) ??
           "COMPLETA",
         nfExistenteId: String(existingNf.id),
+        cteId: existingNf.cte_id ? String(existingNf.cte_id) : null,
+        mdfeId: existingNf.mdfe_id ? String(existingNf.mdfe_id) : null,
       };
 
       return NextResponse.json({

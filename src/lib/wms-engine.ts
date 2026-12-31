@@ -1,4 +1,9 @@
-import { parseNfeAccessKey } from "@/lib/nfe-parser";
+import { formatCNPJ, parseNfeAccessKey } from "@/lib/nfe-parser";
+import {
+  resolveNfTreeLinksPrototype,
+  upsertCteTreePrototype,
+  upsertMdfeTreePrototype,
+} from "@/lib/nfe/tree-linking";
 import {
   normalizeCnpjPostel,
   normalizeDriverNamePostel,
@@ -24,8 +29,10 @@ import type {
   AuxiliarSessao,
   Bipagem,
   ConferenciaCargaItem,
+  CteParsedData,
   EmpresaConfig,
   MatchLayer,
+  MdfeParsedData,
   MetodoLeitura,
   NfItem,
   NFeParsedData,
@@ -215,6 +222,7 @@ export function createEntrySession(
     motoristaNome: string;
     placaVeiculo: string;
     auxiliaresIds: string[];
+    linkedMdfeKeys?: string[];
     nfs: NFeParsedData[];
   }
 ): { ok: true; sessionId: string; nextState: WmsStoreState } | { ok: false; message: string } {
@@ -285,8 +293,49 @@ export function createEntrySession(
   const linkedPreIds = new Set<string>();
   const newVolumes: VolumeNF[] = [];
   const newNfItens: NfItem[] = [];
+  let nextMdfes = [...(state.mdfeDocumentos ?? [])];
+  let nextVinculos = [...(state.documentosVinculados ?? [])];
+  let defaultCameraMdfeId: string | null = null;
+
+  for (const mdfeChave of params.linkedMdfeKeys ?? []) {
+    if (mdfeChave.length === 44 && mdfeChave.slice(20, 22) === "58") {
+      const mdfeRes = upsertMdfeTreePrototype({
+        mdfeDocumentos: nextMdfes,
+        cteDocumentos: state.cteDocumentos ?? [],
+        notasFiscais: state.notasFiscais,
+        documentosVinculados: nextVinculos,
+        parsed: {
+          chave: mdfeChave,
+          numero: mdfeChave.slice(25, 34).padStart(9, "0"),
+          serie: String(Number(mdfeChave.slice(22, 25))),
+          cnpjEmitente: formatCNPJ(mdfeChave.slice(6, 20)),
+          motoristaNome: driverClean,
+          placa: plate,
+          chavesCteVinculadas: [],
+          chavesNfeVinculadas: params.nfs.map((n) => n.chaveAcesso),
+          origemDados: "CAMERA_CHAVE",
+        },
+        makeId,
+        nowISO: ts,
+      });
+      nextMdfes = mdfeRes.mdfeDocumentos;
+      nextVinculos = mdfeRes.documentosVinculados;
+      if (!defaultCameraMdfeId) defaultCameraMdfeId = mdfeRes.mdfe.id;
+    }
+  }
 
   for (const parsed of params.nfs) {
+    const resolvedLinks = resolveNfTreeLinksPrototype({
+      chaveAcesso: parsed.chaveAcesso,
+      cteDocumentos: state.cteDocumentos ?? [],
+      documentosVinculados: nextVinculos,
+      nowISO: ts,
+    });
+    nextVinculos = resolvedLinks.documentosVinculados;
+    const resolvedCteId = parsed.cteId ?? resolvedLinks.cteId;
+    const resolvedMdfeId =
+      parsed.mdfeId ?? resolvedLinks.mdfeId ?? defaultCameraMdfeId;
+
     const preNf = preRegisteredByKey.get(parsed.chaveAcesso);
     if (preNf) {
       linkedPreIds.add(preNf.id);
@@ -323,6 +372,8 @@ export function createEntrySession(
       transportadoraNome: parsed.transportadoraNome ?? null,
       dsTransportesConstaNaNota: parsed.dsTransportesConstaNaNota ?? null,
       sessaoEntradaId: sessionId,
+      mdfeId: resolvedMdfeId,
+      cteId: resolvedCteId,
       motoristaEntrada: driverClean,
       placaEntrada: plate,
       conferenteEntradaResumo: `${actor.nome} (${actor.codigoPessoal})`,
@@ -369,22 +420,31 @@ export function createEntrySession(
 
   const nextState: WmsStoreState = {
     ...state,
+    mdfeDocumentos: nextMdfes,
+    documentosVinculados: nextVinculos,
     sessoes: [newSessao, ...state.sessoes],
     notasFiscais: [
       ...newNfs,
-      ...state.notasFiscais.map((n) =>
-        linkedPreIds.has(n.id)
-          ? {
-              ...n,
-              sessaoEntradaId: sessionId,
-              motoristaEntrada: driverClean,
-              placaEntrada: plate,
-              conferenteEntradaResumo: `${actor.nome} (${actor.codigoPessoal})`,
-              status: "EM_CONFERENCIA" as StatusNF,
-              atualizadoEm: ts,
-            }
-          : n
-      ),
+      ...state.notasFiscais.map((n) => {
+        if (!linkedPreIds.has(n.id)) return n;
+        const resolved = resolveNfTreeLinksPrototype({
+          chaveAcesso: n.chaveAcesso,
+          cteDocumentos: state.cteDocumentos ?? [],
+          documentosVinculados: nextVinculos,
+          nowISO: ts,
+        });
+        return {
+          ...n,
+          sessaoEntradaId: sessionId,
+          mdfeId: n.mdfeId ?? resolved.mdfeId ?? defaultCameraMdfeId,
+          cteId: n.cteId ?? resolved.cteId,
+          motoristaEntrada: driverClean,
+          placaEntrada: plate,
+          conferenteEntradaResumo: `${actor.nome} (${actor.codigoPessoal})`,
+          status: "EM_CONFERENCIA" as StatusNF,
+          atualizadoEm: ts,
+        };
+      }),
     ],
     nfItens: [...state.nfItens, ...newNfItens],
     volumes: [...newVolumes, ...state.volumes],
@@ -2390,18 +2450,26 @@ export async function removeCargaItemWithAdminAuth(
   };
 }
 
-export function importXmlNfeBatchState(
+export function importUnifiedDocumentsBatchState(
   state: WmsStoreState,
   actor: Usuario,
-  parsedNfs: NFeParsedData[]
+  batch: {
+    mdfes?: MdfeParsedData[];
+    ctes?: CteParsedData[];
+    nfs?: NFeParsedData[];
+  }
 ): {
   ok: true;
   createdCount: number;
   updatedAndCrossedCount: number;
   crossedItemsTotal: number;
+  treeLinkedCount: number;
   nextState: WmsStoreState;
 } {
+  let nextMdfes = [...(state.mdfeDocumentos ?? [])];
+  let nextCtes = [...(state.cteDocumentos ?? [])];
   let nextNfs = [...state.notasFiscais];
+  let nextVinculos = [...(state.documentosVinculados ?? [])];
   let nextNfItens = [...state.nfItens];
   const nextVolumes = [...state.volumes];
   let nextLogs = [...state.auditoriaLogs];
@@ -2410,12 +2478,103 @@ export function importXmlNfeBatchState(
   let createdCount = 0;
   let updatedAndCrossedCount = 0;
   let crossedItemsTotal = 0;
+  let treeLinkedCount = 0;
 
-  for (const d of parsedNfs) {
+  // 1) MDF-e (58)
+  for (const mdfeParsed of batch.mdfes ?? []) {
+    const res = upsertMdfeTreePrototype({
+      mdfeDocumentos: nextMdfes,
+      cteDocumentos: nextCtes,
+      notasFiscais: nextNfs,
+      documentosVinculados: nextVinculos,
+      parsed: mdfeParsed,
+      makeId,
+      nowISO: ts,
+    });
+    nextMdfes = res.mdfeDocumentos;
+    nextCtes = res.cteDocumentos;
+    nextNfs = res.notasFiscais;
+    nextVinculos = res.documentosVinculados;
+    treeLinkedCount++;
+    nextLogs = appendAuditLog(
+      { ...state, auditoriaLogs: nextLogs },
+      {
+        categoria: "OPERACAO",
+        acao: "MDFE_IMPORTADO_TREE",
+        tabelaAfetada: "mdfe_documentos",
+        registroId: res.mdfe.id,
+        atorId: actor.id,
+        atorNome: actor.nome,
+        atorCodigo: actor.codigoPessoal,
+        atorPerfil: actor.perfil,
+        detalhes: `MDF-e ${mdfeParsed.numero} vinculado (${mdfeParsed.chavesCteVinculadas.length} CT-e(s), ${mdfeParsed.chavesNfeVinculadas.length} NF-e(s)).`,
+      }
+    );
+  }
+
+  // 2) CT-e (57)
+  for (const cteParsed of batch.ctes ?? []) {
+    const res = upsertCteTreePrototype({
+      mdfeDocumentos: nextMdfes,
+      cteDocumentos: nextCtes,
+      notasFiscais: nextNfs,
+      documentosVinculados: nextVinculos,
+      parsed: cteParsed,
+      makeId,
+      nowISO: ts,
+    });
+    nextCtes = res.cteDocumentos;
+    nextNfs = res.notasFiscais;
+    nextVinculos = res.documentosVinculados;
+    treeLinkedCount++;
+    nextLogs = appendAuditLog(
+      { ...state, auditoriaLogs: nextLogs },
+      {
+        categoria: "OPERACAO",
+        acao: "CTE_IMPORTADO_TREE",
+        tabelaAfetada: "cte_documentos",
+        registroId: res.cte.id,
+        atorId: actor.id,
+        atorNome: actor.nome,
+        atorCodigo: actor.codigoPessoal,
+        atorPerfil: actor.perfil,
+        detalhes: `CT-e ${cteParsed.numero} (${cteParsed.origemDados}) importado com ${cteParsed.chavesNfeVinculadas.length} NF-e(s) vinculada(s).`,
+      }
+    );
+  }
+
+  // 3) NF-e (55)
+  for (const d of batch.nfs ?? []) {
+    const treeLinks = resolveNfTreeLinksPrototype({
+      chaveAcesso: d.chaveAcesso,
+      cteDocumentos: nextCtes,
+      documentosVinculados: nextVinculos,
+      nowISO: ts,
+    });
+    nextVinculos = treeLinks.documentosVinculados;
+
     const existing = nextNfs.find((n) => n.chaveAcesso === d.chaveAcesso);
     if (existing) {
       updatedAndCrossedCount++;
       const nfId = existing.id;
+      const isExistingFullXmlOrApi =
+        existing.origemDados === "XML_UPLOAD" ||
+        existing.origemDados === "EXTERNAL_API";
+
+      if (d.origemDados === "PDF_FALLBACK" && isExistingFullXmlOrApi) {
+        nextNfs = nextNfs.map((n) =>
+          n.id === nfId
+            ? {
+                ...n,
+                cteId: n.cteId ?? treeLinks.cteId,
+                mdfeId: n.mdfeId ?? treeLinks.mdfeId,
+                atualizadoEm: ts,
+              }
+            : n
+        );
+        continue;
+      }
+
       const existingVols = nextVolumes.filter((v) => v.notaFiscalId === nfId);
       const existingItems = nextNfItens.filter((i) => i.nfId === nfId && i.ativo);
 
@@ -2530,12 +2689,16 @@ export function importXmlNfeBatchState(
               transportadoraCnpj: d.transportadoraCnpj ?? null,
               transportadoraNome: d.transportadoraNome ?? null,
               dsTransportesConstaNaNota: d.dsTransportesConstaNaNota ?? null,
+              cteId: n.cteId ?? treeLinks.cteId,
+              mdfeId: n.mdfeId ?? treeLinks.mdfeId,
               quantidadeVolumesEsperada: Math.max(
                 n.quantidadeVolumesConferidaEntrada,
                 d.quantidadeVolumesEsperada
               ),
-              origemDados: "XML_UPLOAD",
-              statusConsulta: "COMPLETA",
+              origemDados: d.origemDados,
+              statusConsulta:
+                d.statusConsulta ??
+                (d.origemDados === "XML_UPLOAD" ? "COMPLETA" : "RESUMIDA"),
               atualizadoEm: ts,
             }
           : n
@@ -2545,14 +2708,17 @@ export function importXmlNfeBatchState(
         { ...state, auditoriaLogs: nextLogs },
         {
           categoria: "OPERACAO",
-          acao: "XML_IMPORTADO_VINCULADO_NF_EXISTENTE",
+          acao:
+            d.origemDados === "PDF_FALLBACK"
+              ? "PDF_IMPORTADO_VINCULADO_NF_EXISTENTE"
+              : "XML_IMPORTADO_VINCULADO_NF_EXISTENTE",
           tabelaAfetada: "notas_fiscais",
           registroId: nfId,
           atorId: actor.id,
           atorNome: actor.nome,
           atorCodigo: actor.codigoPessoal,
           atorPerfil: actor.perfil,
-          detalhes: `XML da NF ${d.numeroNf} vinculado à nota existente (${existing.origemDados} → XML_UPLOAD) com ${d.itens?.length ?? 0} item(ns).`,
+          detalhes: `${d.origemDados} da NF ${d.numeroNf} vinculado à nota existente (${existing.origemDados} → ${d.origemDados}) com ${d.itens?.length ?? 0} item(ns).`,
         }
       );
     } else {
@@ -2572,13 +2738,17 @@ export function importXmlNfeBatchState(
         destinatarioDocumento: d.destinatarioDocumento,
         destinatarioCidade: d.destinatarioCidade,
         destinatarioUf: d.destinatarioUf,
-        origemDados: "XML_UPLOAD",
-        statusConsulta: "COMPLETA",
+        origemDados: d.origemDados,
+        statusConsulta:
+          d.statusConsulta ??
+          (d.origemDados === "XML_UPLOAD" ? "COMPLETA" : "RESUMIDA"),
         dataEmissao: d.dataEmissao ?? null,
         transportadoraCnpj: d.transportadoraCnpj ?? null,
         transportadoraNome: d.transportadoraNome ?? null,
         dsTransportesConstaNaNota: d.dsTransportesConstaNaNota ?? null,
         sessaoEntradaId: null,
+        cteId: treeLinks.cteId,
+        mdfeId: treeLinks.mdfeId,
         quantidadeVolumesEsperada: d.quantidadeVolumesEsperada,
         quantidadeVolumesConferidaEntrada: 0,
         quantidadeVolumesConferidaSaida: 0,
@@ -2623,14 +2793,17 @@ export function importXmlNfeBatchState(
         { ...state, auditoriaLogs: nextLogs },
         {
           categoria: "OPERACAO",
-          acao: "XML_IMPORTADO_PRE_CADASTRO",
+          acao:
+            d.origemDados === "PDF_FALLBACK"
+              ? "PDF_IMPORTADO_PRE_CADASTRO"
+              : "XML_IMPORTADO_PRE_CADASTRO",
           tabelaAfetada: "notas_fiscais",
           registroId: nfId,
           atorId: actor.id,
           atorNome: actor.nome,
           atorCodigo: actor.codigoPessoal,
           atorPerfil: actor.perfil,
-          detalhes: `XML da NF ${d.numeroNf} importado (${d.itens?.length ?? 0} item(ns), ${d.quantidadeVolumesEsperada} vol(s)).`,
+          detalhes: `${d.origemDados} da NF ${d.numeroNf} importado (${d.itens?.length ?? 0} item(ns), ${d.quantidadeVolumesEsperada} vol(s)).`,
         }
       );
     }
@@ -2641,13 +2814,38 @@ export function importXmlNfeBatchState(
     createdCount,
     updatedAndCrossedCount,
     crossedItemsTotal,
+    treeLinkedCount,
     nextState: {
       ...state,
+      mdfeDocumentos: nextMdfes,
+      cteDocumentos: nextCtes,
+      documentosVinculados: nextVinculos,
       notasFiscais: nextNfs,
       nfItens: nextNfItens,
       volumes: nextVolumes,
       auditoriaLogs: nextLogs,
     },
+  };
+}
+
+export function importXmlNfeBatchState(
+  state: WmsStoreState,
+  actor: Usuario,
+  parsedNfs: NFeParsedData[]
+): {
+  ok: true;
+  createdCount: number;
+  updatedAndCrossedCount: number;
+  crossedItemsTotal: number;
+  nextState: WmsStoreState;
+} {
+  const res = importUnifiedDocumentsBatchState(state, actor, { nfs: parsedNfs });
+  return {
+    ok: true,
+    createdCount: res.createdCount,
+    updatedAndCrossedCount: res.updatedAndCrossedCount,
+    crossedItemsTotal: res.crossedItemsTotal,
+    nextState: res.nextState,
   };
 }
 
@@ -2660,8 +2858,16 @@ export function preRegisterConsultedNfeState(
     (n) => n.chaveAcesso === parsed.chaveAcesso && n.ativo
   );
   const ts = nowISO();
+  const resolved = resolveNfTreeLinksPrototype({
+    chaveAcesso: parsed.chaveAcesso,
+    cteDocumentos: state.cteDocumentos ?? [],
+    documentosVinculados: state.documentosVinculados ?? [],
+    nowISO: ts,
+  });
 
   if (existing) {
+    const resolvedCteId = existing.cteId ?? parsed.cteId ?? resolved.cteId;
+    const resolvedMdfeId = existing.mdfeId ?? parsed.mdfeId ?? resolved.mdfeId;
     if (
       existing.status === "AGUARDANDO_INICIO" &&
       (existing.origemDados === "PENDENTE_XML" ||
@@ -2693,6 +2899,7 @@ export function preRegisterConsultedNfeState(
           : [];
       return {
         ...state,
+        documentosVinculados: resolved.documentosVinculados,
         notasFiscais: state.notasFiscais.map((n) =>
           n.id === existing.id
             ? {
@@ -2706,11 +2913,24 @@ export function preRegisterConsultedNfeState(
                 origemDados: parsed.origemDados,
                 statusConsulta: parsed.statusConsulta ?? "RESUMIDA",
                 quantidadeVolumesEsperada: parsed.quantidadeVolumesEsperada,
+                cteId: resolvedCteId,
+                mdfeId: resolvedMdfeId,
                 atualizadoEm: ts,
               }
             : n
         ),
         nfItens: [...state.nfItens, ...extraItems],
+      };
+    }
+    if (resolvedCteId !== existing.cteId || resolvedMdfeId !== existing.mdfeId) {
+      return {
+        ...state,
+        documentosVinculados: resolved.documentosVinculados,
+        notasFiscais: state.notasFiscais.map((n) =>
+          n.id === existing.id
+            ? { ...n, cteId: resolvedCteId, mdfeId: resolvedMdfeId, atualizadoEm: ts }
+            : n
+        ),
       };
     }
     return state;
@@ -2740,6 +2960,8 @@ export function preRegisterConsultedNfeState(
     transportadoraNome: parsed.transportadoraNome ?? null,
     dsTransportesConstaNaNota: parsed.dsTransportesConstaNaNota ?? null,
     sessaoEntradaId: null,
+    cteId: parsed.cteId ?? resolved.cteId,
+    mdfeId: parsed.mdfeId ?? resolved.mdfeId,
     quantidadeVolumesEsperada: parsed.quantidadeVolumesEsperada,
     quantidadeVolumesConferidaEntrada: 0,
     quantidadeVolumesConferidaSaida: 0,
@@ -2778,6 +3000,7 @@ export function preRegisterConsultedNfeState(
 
   return {
     ...state,
+    documentosVinculados: resolved.documentosVinculados,
     notasFiscais: [newNf, ...state.notasFiscais],
     nfItens: [...state.nfItens, ...newItems],
     volumes: [...newVols, ...state.volumes],

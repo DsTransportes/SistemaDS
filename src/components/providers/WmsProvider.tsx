@@ -32,7 +32,7 @@ import {
   createOutboundSession,
   createPendingNFVolumesForUnknownBarcode,
   finalizeEntrySession,
-  importXmlNfeBatchState,
+  importUnifiedDocumentsBatchState,
   preRegisterConsultedNfeState,
   processAtomicScan,
   removeCargaItemWithAdminAuth,
@@ -49,6 +49,8 @@ import {
   updateManagedUser,
 } from "@/lib/wms-users";
 import type {
+  CteParsedData,
+  MdfeParsedData,
   MetodoLeitura,
   NFeParsedData,
   NotaFiscal,
@@ -73,6 +75,9 @@ const EMPTY_WMS_STATE: WmsStoreState = {
   volumes: [],
   bipagens: [],
   conferenciaCargaItens: [],
+  mdfeDocumentos: [],
+  cteDocumentos: [],
+  documentosVinculados: [],
   registrosEnviados: [],
   auditoriaLogs: [],
 };
@@ -112,6 +117,7 @@ interface WmsContextValue {
     motoristaNome: string;
     placaVeiculo: string;
     auxiliaresIds: string[];
+    linkedMdfeKeys?: string[];
     nfs: NFeParsedData[];
   }) => Promise<
     { ok: true; sessionId: string } | { ok: false; message: string }
@@ -243,7 +249,11 @@ interface WmsContextValue {
     createdCount: number;
     updatedAndCrossedCount: number;
     crossedItemsTotal: number;
+    treeLinkedCount: number;
+    pdfFallbackCount: number;
     parsedNfs: NFeParsedData[];
+    parsedCtes: CteParsedData[];
+    parsedMdfes: MdfeParsedData[];
     errors: string[];
   }>;
 }
@@ -371,6 +381,15 @@ export function WmsProvider({ children }: { children: React.ReactNode }) {
               nfItens: Array.isArray(parsed.nfItens) ? parsed.nfItens : [],
               conferenciaCargaItens: Array.isArray(parsed.conferenciaCargaItens)
                 ? parsed.conferenciaCargaItens
+                : [],
+              mdfeDocumentos: Array.isArray(parsed.mdfeDocumentos)
+                ? parsed.mdfeDocumentos
+                : [],
+              cteDocumentos: Array.isArray(parsed.cteDocumentos)
+                ? parsed.cteDocumentos
+                : [],
+              documentosVinculados: Array.isArray(parsed.documentosVinculados)
+                ? parsed.documentosVinculados
                 : [],
             };
           }
@@ -704,6 +723,7 @@ export function WmsProvider({ children }: { children: React.ReactNode }) {
       motoristaNome: string;
       placaVeiculo: string;
       auxiliaresIds: string[];
+      linkedMdfeKeys?: string[];
       nfs: NFeParsedData[];
     }) => {
       if (!currentUser) {
@@ -1515,7 +1535,11 @@ export function WmsProvider({ children }: { children: React.ReactNode }) {
           createdCount: 0,
           updatedAndCrossedCount: 0,
           crossedItemsTotal: 0,
+          treeLinkedCount: 0,
+          pdfFallbackCount: 0,
           parsedNfs: [],
+          parsedCtes: [],
+          parsedMdfes: [],
           errors: ["Usuário não autenticado."],
         };
       }
@@ -1539,9 +1563,13 @@ export function WmsProvider({ children }: { children: React.ReactNode }) {
         results?: Array<{
           fileName: string;
           ok: boolean;
+          docType?: "NFE" | "CTE" | "MDFE";
+          sourceType?: "XML" | "PDF_FALLBACK";
           action?: string;
           crossedItemsCount?: number;
           data?: NFeParsedData;
+          cteData?: CteParsedData;
+          mdfeData?: MdfeParsedData;
           error?: string;
         }>;
       };
@@ -1549,7 +1577,7 @@ export function WmsProvider({ children }: { children: React.ReactNode }) {
       const itemResults = json.results ?? [];
       const errors = itemResults
         .filter((r) => !r.ok)
-        .map((r) => `${r.fileName}: ${r.error || "XML inválido."}`);
+        .map((r) => `${r.fileName}: ${r.error || "Documento fiscal inválido."}`);
       if (json.message && errors.length === 0 && !json.ok) {
         errors.push(json.message);
       }
@@ -1560,10 +1588,29 @@ export function WmsProvider({ children }: { children: React.ReactNode }) {
         )
         .map((r) => r.data);
 
+      const parsedCtes = itemResults
+        .filter((r): r is typeof r & { cteData: CteParsedData } =>
+          Boolean(r.ok && r.cteData)
+        )
+        .map((r) => r.cteData);
+
+      const parsedMdfes = itemResults
+        .filter((r): r is typeof r & { mdfeData: MdfeParsedData } =>
+          Boolean(r.ok && r.mdfeData)
+        )
+        .map((r) => r.mdfeData);
+
+      const pdfFallbackCount = itemResults.filter(
+        (r) => r.ok && r.sourceType === "PDF_FALLBACK"
+      ).length;
+
+      const anySuccess =
+        parsedNfs.length > 0 || parsedCtes.length > 0 || parsedMdfes.length > 0;
+
       if (dataMode === "supabase") {
         await refreshSupabaseState();
         return {
-          ok: parsedNfs.length > 0,
+          ok: anySuccess,
           createdCount: itemResults.filter((r) => r.action === "CREATED").length,
           updatedAndCrossedCount: itemResults.filter(
             (r) => r.action === "UPDATED_CROSS_MATCHED"
@@ -1572,20 +1619,33 @@ export function WmsProvider({ children }: { children: React.ReactNode }) {
             (acc, r) => acc + (r.crossedItemsCount ?? 0),
             0
           ),
+          treeLinkedCount: itemResults.filter((r) => r.action === "TREE_LINKED")
+            .length,
+          pdfFallbackCount,
           parsedNfs,
+          parsedCtes,
+          parsedMdfes,
           errors,
         };
       }
 
-      if (parsedNfs.length > 0) {
-        const batch = importXmlNfeBatchState(state, currentUser, parsedNfs);
+      if (anySuccess) {
+        const batch = importUnifiedDocumentsBatchState(state, currentUser, {
+          mdfes: parsedMdfes,
+          ctes: parsedCtes,
+          nfs: parsedNfs,
+        });
         persistAndBroadcast(batch.nextState);
         return {
           ok: true,
           createdCount: batch.createdCount,
           updatedAndCrossedCount: batch.updatedAndCrossedCount,
           crossedItemsTotal: batch.crossedItemsTotal,
+          treeLinkedCount: batch.treeLinkedCount,
+          pdfFallbackCount,
           parsedNfs,
+          parsedCtes,
+          parsedMdfes,
           errors,
         };
       }
@@ -1595,7 +1655,11 @@ export function WmsProvider({ children }: { children: React.ReactNode }) {
         createdCount: 0,
         updatedAndCrossedCount: 0,
         crossedItemsTotal: 0,
+        treeLinkedCount: 0,
+        pdfFallbackCount: 0,
         parsedNfs: [],
+        parsedCtes: [],
+        parsedMdfes: [],
         errors,
       };
     },

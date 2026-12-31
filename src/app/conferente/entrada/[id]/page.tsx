@@ -29,6 +29,10 @@ import {
 import { NfStatusBadge, SessaoStatusBadge } from "@/components/ui/StatusBadge";
 import { ConferenciaCargaSheet } from "@/components/wms/ConferenciaCargaSheet";
 import {
+  formatShortDocNumber,
+  PdfFallbackBadge,
+} from "@/components/wms/FiscalTreeBadges";
+import {
   LaborIllusionProgress,
   runLaborIllusionSequence,
 } from "@/components/ux/LaborIllusionProgress";
@@ -323,7 +327,11 @@ export default function BipagemEntradaPage() {
         }
       }
 
-      if (importRes.parsedNfs.length === 0 && fileList[0]) {
+      if (
+        importRes.parsedNfs.length === 0 &&
+        fileList[0] &&
+        fileList[0].name.toLowerCase().endsWith(".xml")
+      ) {
         const local = parseNFeXml(await fileList[0].text(), {
           companyCnpj: state.empresaConfig.cnpj,
         });
@@ -816,12 +824,12 @@ export default function BipagemEntradaPage() {
                     className="inline-flex items-center gap-1.5 rounded-lg border border-[#0095EB]/30 bg-[#E6F4FD] px-3 py-1 text-[11px] font-bold text-[#007AC2] hover:bg-[#0095EB] hover:text-white"
                   >
                     <FileCode2 className="h-3.5 w-3.5" />
-                    <span>Importar XML (.xml)</span>
+                    <span>Importar XML / PDF (.xml / .pdf)</span>
                   </button>
                   <input
                     ref={missingXmlInputRef}
                     type="file"
-                    accept=".xml,text/xml,application/xml"
+                    accept=".xml,.pdf,text/xml,application/xml,application/pdf"
                     multiple
                     className="hidden"
                     onChange={(e) => void handleAddMissingXml(e)}
@@ -1029,6 +1037,31 @@ export default function BipagemEntradaPage() {
                             : `NF ${nf.numeroNf.replace(/^0+/, "") || nf.numeroNf}`}
                         </span>
                         <NfStatusBadge status={nf.status} />
+                        {nf.cteId &&
+                          (() => {
+                            const cteDoc = state.cteDocumentos.find(
+                              (c) => c.id === nf.cteId
+                            );
+                            return cteDoc ? (
+                              <span className="rounded bg-[#7C3AED] px-2 py-0.5 font-mono text-[10px] font-bold text-white">
+                                CT-e {formatShortDocNumber(cteDoc.numero)}
+                              </span>
+                            ) : null;
+                          })()}
+                        {nf.mdfeId &&
+                          (() => {
+                            const mdfeDoc = state.mdfeDocumentos.find(
+                              (m) => m.id === nf.mdfeId
+                            );
+                            return mdfeDoc ? (
+                              <span className="rounded bg-[#0B1C26] px-2 py-0.5 font-mono text-[10px] font-bold text-[#00B4D8]">
+                                MDF-e {formatShortDocNumber(mdfeDoc.numero)}
+                              </span>
+                            ) : null;
+                          })()}
+                        {nf.origemDados === "PDF_FALLBACK" && (
+                          <PdfFallbackBadge compact />
+                        )}
                         {(nf.origemDados === "PENDENTE_XML" ||
                           nf.origemDados === "PENDENTE_CONSULTA" ||
                           nf.statusConsulta === "PENDENTE_XML") && (

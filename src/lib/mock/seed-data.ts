@@ -847,6 +847,9 @@ export function createInitialSeedState(now = new Date()): WmsStoreState {
     volumes,
     bipagens,
     conferenciaCargaItens,
+    mdfeDocumentos: [],
+    cteDocumentos: [],
+    documentosVinculados: [],
     registrosEnviados,
     auditoriaLogs,
   };

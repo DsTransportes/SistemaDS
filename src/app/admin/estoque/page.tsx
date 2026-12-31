@@ -24,6 +24,14 @@ import {
 } from "@/components/ux/LaborIllusionProgress";
 import { TactileButton } from "@/components/ux/TactileButton";
 import { exportConsultaMercadoriaToPDF } from "@/lib/export";
+import { buildDocumentTreeGroups } from "@/lib/nfe/tree-linking";
+import {
+  AwaitingXmlChips,
+  CteGroupHeader,
+  formatShortDocNumber,
+  MdfeGroupHeader,
+  PdfFallbackBadge,
+} from "@/components/wms/FiscalTreeBadges";
 import {
   computePrazoInfo,
   formatDateBR,
@@ -74,6 +82,18 @@ export default function EstoqueRastreioPage() {
   const [selectedNfId, setSelectedNfId] = useState<string | null>(null);
   const [exportingPdf, setExportingPdf] = useState(false);
   const [pdfStepIdx, setPdfStepIdx] = useState(0);
+  const [collapsedTreeIds, setCollapsedTreeIds] = useState<
+    Record<string, boolean>
+  >({});
+
+  const ctesById = useMemo(
+    () => new Map(state.cteDocumentos.map((c) => [c.id, c])),
+    [state.cteDocumentos]
+  );
+  const mdfesById = useMemo(
+    () => new Map(state.mdfeDocumentos.map((m) => [m.id, m])),
+    [state.mdfeDocumentos]
+  );
 
   const canEditDeadlineOrBox = hasPermission(currentUser, "recebimentoPrazos");
   const canDownloadConsultaPdf = hasAnyAdminPermission(currentUser);
@@ -131,10 +151,17 @@ export default function EstoqueRastreioPage() {
       const sessaoSaida = nf.sessaoSaidaId
         ? state.sessoes.find((s) => s.id === nf.sessaoSaidaId)
         : undefined;
+      const linkedCte = nf.cteId ? ctesById.get(nf.cteId) : undefined;
+      const linkedMdfe = nf.mdfeId ? mdfesById.get(nf.mdfeId) : undefined;
 
       const haystack = [
         nf.chaveAcesso,
         nf.numeroNf,
+        linkedCte?.numero || "",
+        linkedCte?.chave || "",
+        linkedCte?.remetente || "",
+        linkedMdfe?.numero || "",
+        linkedMdfe?.chave || "",
         nf.emitenteRazaoSocial,
         nf.emitenteNomeFantasia || "",
         nf.emitenteCnpj,
@@ -156,7 +183,16 @@ export default function EstoqueRastreioPage() {
       // Lei de Postel na pesquisa global: ignora acentos, pontos, traços e barras
       return matchesPostelSearch(haystack, query);
     },
-    [state.volumes, state.nfItens, state.sessoes, query, cityFilter, corFilter]
+    [
+      state.volumes,
+      state.nfItens,
+      state.sessoes,
+      ctesById,
+      mdfesById,
+      query,
+      cityFilter,
+      corFilter,
+    ]
   );
 
   const filteredActive = useMemo(() => {
@@ -199,6 +235,8 @@ export default function EstoqueRastreioPage() {
         notasFiscais: pdfConsultaResults,
         sessoes: state.sessoes,
         registrosEnviados: state.registrosEnviados,
+        cteDocumentos: state.cteDocumentos,
+        mdfeDocumentos: state.mdfeDocumentos,
         searchQuery: query,
       });
     } finally {
@@ -416,217 +454,366 @@ export default function EstoqueRastreioPage() {
           )}
         </div>
 
-        {/* Lista de Estoque */}
-        <div className="rounded-2xl border border-[#E2E8F0] bg-white shadow-2xs overflow-hidden">
-          <div className="divide-y divide-slate-100">
-            {filtered.map((nf) => {
-              const prazo = computePrazoInfo(nf.dataLimiteEntrega);
-              const selected = selectedIds.includes(nf.id);
-              const canAuthorize =
-                nf.status === "ARMAZENADA" || nf.status === "CONFERIDA";
-              const nfVols = state.volumes.filter(
-                (v) => v.notaFiscalId === nf.id
-              );
-              const matchedVolumesCount = query.trim()
-                ? nfVols.filter((v) =>
-                    matchesPostelSearch(
-                      buildVolumeSearchText(v, nf.quantidadeVolumesEsperada),
-                      query
-                    )
-                  ).length
-                : 0;
-              const shippedVolsCount = nfVols.filter(
-                (v) => v.conferidoSaida
-              ).length;
+        {/* Lista de Estoque Agrupada em Árvore (MDF-e -> CT-e -> NF-e) */}
+        {(() => {
+          const relevantCteIds = new Set(
+            filtered.map((n) => n.cteId).filter((x): x is string => Boolean(x))
+          );
+          const relevantMdfeIds = new Set(
+            filtered.map((n) => n.mdfeId).filter((x): x is string => Boolean(x))
+          );
+          for (const c of state.cteDocumentos) {
+            if (relevantCteIds.has(c.id) && c.mdfeId) {
+              relevantMdfeIds.add(c.mdfeId);
+            }
+          }
 
-              return (
-                <div
-                  key={nf.id}
-                  id={`nf-card-${nf.id}`}
-                  role="button"
-                  tabIndex={0}
-                  onClick={() => setSelectedNfId(nf.id)}
-                  onKeyDown={(e) => {
-                    if (e.key === "Enter" || e.key === " ") {
-                      e.preventDefault();
-                      setSelectedNfId(nf.id);
-                    }
-                  }}
-                  className="cursor-pointer border-l-4 border-l-transparent p-4 space-y-2.5 hover:border-l-[#0095EB] hover:bg-[#E6F4FD]/45 focus:bg-[#E6F4FD]/45 focus:outline-none transition"
-                >
-                  <div className="flex flex-wrap items-start justify-between gap-3">
-                    <div className="flex items-start gap-3">
-                      {canAuthorize ? (
-                        <button
-                          type="button"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            toggleSelect(nf.id);
-                          }}
-                          className="mt-0.5 text-[#64748B] hover:text-[#0095EB]"
-                          aria-label={`Selecionar NF ${nf.numeroNf}`}
-                        >
-                          {selected ? (
-                            <CheckSquare className="h-5 w-5 text-[#0095EB]" />
-                          ) : (
-                            <Square className="h-5 w-5 text-slate-400" />
-                          )}
-                        </button>
-                      ) : (
-                        <div className="w-5" />
-                      )}
+          const stockTree = buildDocumentTreeGroups({
+            notasFiscais: filtered,
+            mdfeDocumentos: state.mdfeDocumentos.filter((m) =>
+              relevantMdfeIds.has(m.id)
+            ),
+            cteDocumentos: state.cteDocumentos.filter((c) =>
+              relevantCteIds.has(c.id)
+            ),
+            documentosVinculados: state.documentosVinculados,
+          });
 
-                      <div className="space-y-1">
-                        <div className="flex flex-wrap items-center gap-2">
-                          {getDocumentoFiscalInfo(nf.chaveAcesso).tipo === "CTE" && (
-                            <span className="rounded bg-[#7C3AED] px-2 py-0.5 font-mono text-[10px] font-extrabold text-white">
-                              CT-e
-                            </span>
-                          )}
-                          <span className="font-mono text-sm font-bold text-[#0B1C26]">
-                            {getDocumentoFiscalInfo(nf.chaveAcesso).tipo === "CTE"
-                              ? `CT-e ${nf.numeroNf}`
-                              : `NF ${nf.numeroNf}`}
-                          </span>
-                          <NfStatusBadge status={nf.status} />
-                          <PrazoBadge cor={prazo.cor} label={prazo.label} />
-                          {matchedVolumesCount > 0 && (
-                            <span className="rounded-full bg-[#0095EB] px-2 py-0.5 text-[10px] font-bold text-white">
-                              {matchedVolumesCount} volume(s) na busca
-                            </span>
-                          )}
-                        </div>
+          const renderStockNfCard = (nf: NotaFiscal) => {
+            const prazo = computePrazoInfo(nf.dataLimiteEntrega);
+            const selected = selectedIds.includes(nf.id);
+            const canAuthorize =
+              nf.status === "ARMAZENADA" || nf.status === "CONFERIDA";
+            const nfVols = state.volumes.filter(
+              (v) => v.notaFiscalId === nf.id
+            );
+            const matchedVolumesCount = query.trim()
+              ? nfVols.filter((v) =>
+                  matchesPostelSearch(
+                    buildVolumeSearchText(v, nf.quantidadeVolumesEsperada),
+                    query
+                  )
+                ).length
+              : 0;
+            const shippedVolsCount = nfVols.filter(
+              (v) => v.conferidoSaida
+            ).length;
+            const linkedCte = nf.cteId ? ctesById.get(nf.cteId) : undefined;
+            const linkedMdfe = nf.mdfeId ? mdfesById.get(nf.mdfeId) : undefined;
 
-                        <p className="text-xs font-semibold text-[#0B1C26]">
-                          Emitente: {nf.emitenteNomeFantasia || nf.emitenteRazaoSocial}{" "}
-                          <span className="font-mono text-[#64748B]">
-                            ({nf.emitenteCnpj})
+            return (
+              <div
+                key={nf.id}
+                id={`nf-card-${nf.id}`}
+                role="button"
+                tabIndex={0}
+                onClick={() => setSelectedNfId(nf.id)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter" || e.key === " ") {
+                    e.preventDefault();
+                    setSelectedNfId(nf.id);
+                  }
+                }}
+                className="cursor-pointer border-l-4 border-l-transparent p-4 space-y-2.5 hover:border-l-[#0095EB] hover:bg-[#E6F4FD]/45 focus:bg-[#E6F4FD]/45 focus:outline-none transition"
+              >
+                <div className="flex flex-wrap items-start justify-between gap-3">
+                  <div className="flex items-start gap-3">
+                    {canAuthorize ? (
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          toggleSelect(nf.id);
+                        }}
+                        className="mt-0.5 text-[#64748B] hover:text-[#0095EB]"
+                        aria-label={`Selecionar NF ${nf.numeroNf}`}
+                      >
+                        {selected ? (
+                          <CheckSquare className="h-5 w-5 text-[#0095EB]" />
+                        ) : (
+                          <Square className="h-5 w-5 text-slate-400" />
+                        )}
+                      </button>
+                    ) : (
+                      <div className="w-5" />
+                    )}
+
+                    <div className="space-y-1">
+                      <div className="flex flex-wrap items-center gap-2">
+                        {getDocumentoFiscalInfo(nf.chaveAcesso).tipo === "CTE" && (
+                          <span className="rounded bg-[#7C3AED] px-2 py-0.5 font-mono text-[10px] font-extrabold text-white">
+                            CT-e
                           </span>
-                        </p>
-                        <p className="text-xs text-[#0B1C26]">
-                          Destinatário: <strong>{nf.destinatarioNome}</strong> —{" "}
-                          <span className="font-bold text-[#007AC2]">
-                            {nf.destinatarioCidade}/{nf.destinatarioUf}
+                        )}
+                        <span className="font-mono text-sm font-bold text-[#0B1C26]">
+                          {getDocumentoFiscalInfo(nf.chaveAcesso).tipo === "CTE"
+                            ? `CT-e ${nf.numeroNf}`
+                            : `NF ${nf.numeroNf}`}
+                        </span>
+                        <NfStatusBadge status={nf.status} />
+                        <PrazoBadge cor={prazo.cor} label={prazo.label} />
+                        {nf.origemDados === "PDF_FALLBACK" && (
+                          <PdfFallbackBadge compact />
+                        )}
+                        {linkedCte && (
+                          <span className="rounded bg-[#7C3AED]/15 px-2 py-0.5 font-mono text-[10px] font-bold text-[#6D28D9]">
+                            CT-e {formatShortDocNumber(linkedCte.numero)}
                           </span>
-                        </p>
-                        <p className="text-[11px] text-[#64748B]">
-                          Box: <strong>{nf.localizacaoArmazem || "—"}</strong> •
-                          Prazo:{" "}
-                          <strong>{formatDateBR(nf.dataLimiteEntrega)}</strong> •
-                          Entrada: {nf.motoristaEntrada} (
-                          {formatPlate(nf.placaEntrada || "")}) •{" "}
-                          {nf.conferenteEntradaResumo}
-                        </p>
+                        )}
+                        {linkedMdfe && (
+                          <span className="rounded bg-[#0B1C26]/10 px-2 py-0.5 font-mono text-[10px] font-bold text-[#0B1C26]">
+                            MDF-e {formatShortDocNumber(linkedMdfe.numero)}
+                          </span>
+                        )}
+                        {matchedVolumesCount > 0 && (
+                          <span className="rounded-full bg-[#0095EB] px-2 py-0.5 text-[10px] font-bold text-white">
+                            {matchedVolumesCount} volume(s) na busca
+                          </span>
+                        )}
                       </div>
-                    </div>
 
-                    <div className="flex flex-col items-end gap-1.5">
-                      <span className="font-mono text-xs font-bold text-[#0B1C26]">
-                        {nf.quantidadeVolumesConferidaEntrada}/
-                        {nf.quantidadeVolumesEsperada} vols
-                        {shippedVolsCount > 0 &&
-                          nf.status !== "ENVIADA" &&
-                          ` • ${shippedVolsCount} saiu`}
-                      </span>
-                      <span className="inline-flex items-center gap-1 rounded-lg bg-[#E6F4FD] px-2 py-0.5 text-[11px] font-semibold text-[#007AC2]">
-                        <Eye className="h-3 w-3" />
-                        <span>Ver volumes →</span>
-                      </span>
-                      {canEditDeadlineOrBox && nf.status !== "ENVIADA" && (
-                        <button
-                          type="button"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            if (editingDeadlineNfId === nf.id) {
-                              setEditingDeadlineNfId(null);
-                            } else {
-                              setEditingDeadlineNfId(nf.id);
-                              setBoxDraft(nf.localizacaoArmazem ?? "");
-                              setDeadlineDraft(nf.dataLimiteEntrega ?? "");
-                              setDeadlineReason("");
-                            }
-                          }}
-                          className="text-[11px] font-bold text-[#0095EB] underline hover:text-[#007AC2]"
-                        >
-                          Alterar Prazo / Box
-                        </button>
-                      )}
+                      <p className="text-xs font-semibold text-[#0B1C26]">
+                        Emitente: {nf.emitenteNomeFantasia || nf.emitenteRazaoSocial}{" "}
+                        <span className="font-mono text-[#64748B]">
+                          ({nf.emitenteCnpj})
+                        </span>
+                      </p>
+                      <p className="text-xs text-[#0B1C26]">
+                        Destinatário: <strong>{nf.destinatarioNome}</strong> —{" "}
+                        <span className="font-bold text-[#007AC2]">
+                          {nf.destinatarioCidade}/{nf.destinatarioUf}
+                        </span>
+                      </p>
+                      <p className="text-[11px] text-[#64748B]">
+                        Box: <strong>{nf.localizacaoArmazem || "—"}</strong> •
+                        Prazo:{" "}
+                        <strong>{formatDateBR(nf.dataLimiteEntrega)}</strong> •
+                        Entrada: {nf.motoristaEntrada} (
+                        {formatPlate(nf.placaEntrada || "")}) •{" "}
+                        {nf.conferenteEntradaResumo}
+                      </p>
                     </div>
                   </div>
 
-                  {editingDeadlineNfId === nf.id && canEditDeadlineOrBox && (
-                    <div
-                      onClick={(e) => e.stopPropagation()}
-                      onKeyDown={(e) => e.stopPropagation()}
-                      className="ml-8 rounded-xl border border-[#E2E8F0] bg-[#F4F7F9] p-3 flex flex-wrap items-end gap-2"
-                    >
-                      <div>
-                        <label className="block text-[10px] font-bold uppercase text-[#64748B] mb-1">
-                          Box / Rua
-                        </label>
-                        <input
-                          type="text"
-                          value={boxDraft}
-                          onChange={(e) => setBoxDraft(e.target.value)}
-                          placeholder="Ex.: Rua B - Box 04"
-                          className="h-9 w-36 rounded-lg border border-[#E2E8F0] bg-white px-2.5 text-xs"
-                        />
-                      </div>
-                      <div>
-                        <label className="block text-[10px] font-bold uppercase text-[#64748B] mb-1">
-                          Data Limite
-                        </label>
-                        <input
-                          type="date"
-                          value={deadlineDraft}
-                          onChange={(e) => setDeadlineDraft(e.target.value)}
-                          className="h-9 rounded-lg border border-[#E2E8F0] bg-white px-2.5 text-xs"
-                        />
-                      </div>
-                      <div className="flex-1 min-w-[180px]">
-                        <label className="block text-[10px] font-bold uppercase text-[#64748B] mb-1">
-                          Motivo (auditoria)
-                        </label>
-                        <input
-                          type="text"
-                          value={deadlineReason}
-                          onChange={(e) => setDeadlineReason(e.target.value)}
-                          placeholder="Motivo da alteração de prazo ou box"
-                          className="h-9 w-full rounded-lg border border-[#E2E8F0] bg-white px-2.5 text-xs"
-                        />
-                      </div>
-                      <TactileButton
+                  <div className="flex flex-col items-end gap-1.5">
+                    <span className="font-mono text-xs font-bold text-[#0B1C26]">
+                      {nf.quantidadeVolumesConferidaEntrada}/
+                      {nf.quantidadeVolumesEsperada} vols
+                      {shippedVolsCount > 0 &&
+                        nf.status !== "ENVIADA" &&
+                        ` • ${shippedVolsCount} saiu`}
+                    </span>
+                    <span className="inline-flex items-center gap-1 rounded-lg bg-[#E6F4FD] px-2 py-0.5 text-[11px] font-semibold text-[#007AC2]">
+                      <Eye className="h-3 w-3" />
+                      <span>Ver volumes →</span>
+                    </span>
+                    {canEditDeadlineOrBox && nf.status !== "ENVIADA" && (
+                      <button
                         type="button"
-                        onClick={async () => {
-                          const r = await saveAdminReceivingAndDeadline({
-                            notaFiscalId: nf.id,
-                            localizacaoArmazem: boxDraft.trim() || null,
-                            dataLimiteEntrega: deadlineDraft || null,
-                            motivo: deadlineReason,
-                          });
-                          if (r.ok) {
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          if (editingDeadlineNfId === nf.id) {
                             setEditingDeadlineNfId(null);
-                            setFeedback(
-                              `Prazo/Box da NF ${nf.numeroNf} atualizado com log de auditoria.`
-                            );
+                          } else {
+                            setEditingDeadlineNfId(nf.id);
+                            setBoxDraft(nf.localizacaoArmazem ?? "");
+                            setDeadlineDraft(nf.dataLimiteEntrega ?? "");
+                            setDeadlineReason("");
                           }
                         }}
-                        className="h-9 rounded-lg bg-[#0B1C26] px-3 text-xs font-bold text-white"
+                        className="text-[11px] font-bold text-[#0095EB] underline hover:text-[#007AC2]"
                       >
-                        Salvar
-                      </TactileButton>
-                    </div>
-                  )}
+                        Alterar Prazo / Box
+                      </button>
+                    )}
+                  </div>
                 </div>
-              );
-            })}
-          </div>
-          {filtered.length === 0 && (
-            <p className="p-8 text-center text-xs text-[#64748B]">
-              Nenhuma NF encontrada para os filtros aplicados.
-            </p>
-          )}
-        </div>
+
+                {editingDeadlineNfId === nf.id && canEditDeadlineOrBox && (
+                  <div
+                    onClick={(e) => e.stopPropagation()}
+                    onKeyDown={(e) => e.stopPropagation()}
+                    className="ml-8 rounded-xl border border-[#E2E8F0] bg-[#F4F7F9] p-3 flex flex-wrap items-end gap-2"
+                  >
+                    <div>
+                      <label className="block text-[10px] font-bold uppercase text-[#64748B] mb-1">
+                        Box / Rua
+                      </label>
+                      <input
+                        type="text"
+                        value={boxDraft}
+                        onChange={(e) => setBoxDraft(e.target.value)}
+                        placeholder="Ex.: Rua B - Box 04"
+                        className="h-9 w-36 rounded-lg border border-[#E2E8F0] bg-white px-2.5 text-xs"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[10px] font-bold uppercase text-[#64748B] mb-1">
+                        Data Limite
+                      </label>
+                      <input
+                        type="date"
+                        value={deadlineDraft}
+                        onChange={(e) => setDeadlineDraft(e.target.value)}
+                        className="h-9 rounded-lg border border-[#E2E8F0] bg-white px-2.5 text-xs"
+                      />
+                    </div>
+                    <div className="flex-1 min-w-[180px]">
+                      <label className="block text-[10px] font-bold uppercase text-[#64748B] mb-1">
+                        Motivo (auditoria)
+                      </label>
+                      <input
+                        type="text"
+                        value={deadlineReason}
+                        onChange={(e) => setDeadlineReason(e.target.value)}
+                        placeholder="Motivo da alteração de prazo ou box"
+                        className="h-9 w-full rounded-lg border border-[#E2E8F0] bg-white px-2.5 text-xs"
+                      />
+                    </div>
+                    <TactileButton
+                      type="button"
+                      onClick={async () => {
+                        const r = await saveAdminReceivingAndDeadline({
+                          notaFiscalId: nf.id,
+                          localizacaoArmazem: boxDraft.trim() || null,
+                          dataLimiteEntrega: deadlineDraft || null,
+                          motivo: deadlineReason,
+                        });
+                        if (r.ok) {
+                          setEditingDeadlineNfId(null);
+                          setFeedback(
+                            `Prazo/Box da NF ${nf.numeroNf} atualizado com log de auditoria.`
+                          );
+                        }
+                      }}
+                      className="h-9 rounded-lg bg-[#0B1C26] px-3 text-xs font-bold text-white"
+                    >
+                      Salvar
+                    </TactileButton>
+                  </div>
+                )}
+              </div>
+            );
+          };
+
+          return (
+            <div className="space-y-3">
+              {stockTree.mdfeGroups.map((group) => {
+                const mExp =
+                  collapsedTreeIds[`est-mdfe-${group.mdfe.id}`] !== true;
+                return (
+                  <div
+                    key={group.mdfe.id}
+                    className="rounded-2xl border border-[#0B1C26]/20 bg-white p-3.5 shadow-2xs space-y-2.5"
+                  >
+                    <MdfeGroupHeader
+                      group={group}
+                      isExpanded={mExp}
+                      onToggle={() =>
+                        setCollapsedTreeIds((prev) => ({
+                          ...prev,
+                          [`est-mdfe-${group.mdfe.id}`]: mExp,
+                        }))
+                      }
+                    />
+                    {mExp && (
+                      <div className="pl-2 sm:pl-4 space-y-2.5">
+                        {group.ctes.map((branch) => {
+                          const cExp =
+                            collapsedTreeIds[`est-cte-${branch.cte.id}`] !==
+                            true;
+                          return (
+                            <div key={branch.cte.id} className="space-y-2">
+                              <CteGroupHeader
+                                branch={branch}
+                                isExpanded={cExp}
+                                onToggle={() =>
+                                  setCollapsedTreeIds((prev) => ({
+                                    ...prev,
+                                    [`est-cte-${branch.cte.id}`]: cExp,
+                                  }))
+                                }
+                              />
+                              {cExp && (
+                                <div className="rounded-xl border border-[#E2E8F0] bg-white divide-y divide-slate-100 overflow-hidden">
+                                  {branch.notasFiscais.map(renderStockNfCard)}
+                                  {branch.aguardandoXmlChaves.length > 0 && (
+                                    <div className="p-3">
+                                      <AwaitingXmlChips
+                                        chaves={branch.aguardandoXmlChaves}
+                                      />
+                                    </div>
+                                  )}
+                                </div>
+                              )}
+                            </div>
+                          );
+                        })}
+
+                        {group.notasDiretas.length > 0 && (
+                          <div className="rounded-xl border border-[#E2E8F0] bg-white divide-y divide-slate-100 overflow-hidden">
+                            {group.notasDiretas.map(renderStockNfCard)}
+                          </div>
+                        )}
+                        <AwaitingXmlChips chaves={group.aguardandoXmlChaves} />
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+
+              {stockTree.standaloneCtes.map((branch) => {
+                const cExp =
+                  collapsedTreeIds[`est-cte-${branch.cte.id}`] !== true;
+                return (
+                  <div
+                    key={branch.cte.id}
+                    className="rounded-2xl border border-[#7C3AED]/30 bg-white p-3.5 shadow-2xs space-y-2.5"
+                  >
+                    <CteGroupHeader
+                      branch={branch}
+                      isExpanded={cExp}
+                      onToggle={() =>
+                        setCollapsedTreeIds((prev) => ({
+                          ...prev,
+                          [`est-cte-${branch.cte.id}`]: cExp,
+                        }))
+                      }
+                    />
+                    {cExp && (
+                      <div className="rounded-xl border border-[#E2E8F0] bg-white divide-y divide-slate-100 overflow-hidden">
+                        {branch.notasFiscais.map(renderStockNfCard)}
+                        {branch.aguardandoXmlChaves.length > 0 && (
+                          <div className="p-3">
+                            <AwaitingXmlChips
+                              chaves={branch.aguardandoXmlChaves}
+                            />
+                          </div>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+
+              {stockTree.standaloneNfs.length > 0 && (
+                <div className="rounded-2xl border border-[#E2E8F0] bg-white shadow-2xs overflow-hidden">
+                  <div className="divide-y divide-slate-100">
+                    {stockTree.standaloneNfs.map(renderStockNfCard)}
+                  </div>
+                </div>
+              )}
+
+              {filtered.length === 0 && (
+                <div className="rounded-2xl border border-[#E2E8F0] bg-white shadow-2xs overflow-hidden">
+                  <p className="p-8 text-center text-xs text-[#64748B]">
+                    Nenhuma NF encontrada para os filtros aplicados.
+                  </p>
+                </div>
+              )}
+            </div>
+          );
+        })()}
 
         {/* Resultados complementares de NFs já enviadas na pesquisa global */}
         {statusFilter === "TODOS" &&
@@ -698,6 +885,12 @@ export default function EstoqueRastreioPage() {
           selectedNf
             ? state.nfItens.filter((it) => it.nfId === selectedNf.id && it.ativo)
             : []
+        }
+        cteDoc={
+          selectedNf?.cteId ? ctesById.get(selectedNf.cteId) ?? null : null
+        }
+        mdfeDoc={
+          selectedNf?.mdfeId ? mdfesById.get(selectedNf.mdfeId) ?? null : null
         }
         entradaSessao={selectedEntradaSessao}
         saidaSessao={selectedSaidaSessao}

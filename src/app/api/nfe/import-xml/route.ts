@@ -1,24 +1,40 @@
 import { NextResponse } from "next/server";
-import { parseNFeXml } from "@/lib/nfe/nf-data-provider";
+import { parseUnifiedFiscalDocument } from "@/lib/nfe/fiscal-document-parser";
 import { checkRateLimit } from "@/lib/security/rate-limit";
 import { hasAnyAdminPermission, hasPermission } from "@/lib/security/permissions";
 import {
   ensureSupabaseApiContext,
-  writeServerAuditLog,
 } from "@/lib/supabase/api-helpers";
-import type { NFeParsedData } from "@/types/wms";
+import {
+  upsertCteTreeInSupabase,
+  upsertMdfeTreeInSupabase,
+  upsertNfDocumentInSupabase,
+} from "@/lib/supabase/tree-persistence";
+import type { CteParsedData, MdfeParsedData, NFeParsedData } from "@/types/wms";
 
 export interface XmlImportResultItem {
   fileName: string;
   ok: boolean;
-  action?: "CREATED" | "UPDATED_CROSS_MATCHED" | "PARSED_ONLY";
+  docType?: "NFE" | "CTE" | "MDFE";
+  sourceType?: "XML" | "PDF_FALLBACK";
+  action?: "CREATED" | "UPDATED_CROSS_MATCHED" | "PARSED_ONLY" | "TREE_LINKED";
   numeroNf?: string;
   chaveAcesso?: string;
   itensCount?: number;
   crossedItemsCount?: number;
+  linkedCount?: number;
   dsTransportesConstaNaNota?: boolean | null;
+  isScannedPdf?: boolean;
   data?: NFeParsedData;
+  cteData?: CteParsedData;
+  mdfeData?: MdfeParsedData;
   error?: string;
+}
+
+interface RawUploadInput {
+  name: string;
+  xmlText: string | null;
+  pdfBuffer: Uint8Array | null;
 }
 
 export async function POST(request: Request) {
@@ -27,14 +43,36 @@ export async function POST(request: Request) {
   const rl = checkRateLimit(`nfe-import-xml:${ip}`, 40);
   if (!rl.allowed) {
     return NextResponse.json(
-      { ok: false, message: "Rate limit excedido no upload de XML." },
+      { ok: false, message: "Rate limit excedido no upload de documentos." },
       { status: 429, headers: { "Retry-After": String(rl.retryAfterSeconds) } }
     );
   }
 
   const contentType = request.headers.get("content-type") || "";
-  const rawFiles: Array<{ name: string; content: string }> = [];
+  const rawFiles: RawUploadInput[] = [];
   let companyCnpjFromClient: string | null = null;
+
+  async function extractEntry(entry: File): Promise<RawUploadInput> {
+    const ab = await entry.arrayBuffer();
+    const bytes = new Uint8Array(ab);
+    const lower = entry.name.toLowerCase();
+    const isPdf =
+      lower.endsWith(".pdf") ||
+      (bytes.length >= 4 &&
+        bytes[0] === 0x25 &&
+        bytes[1] === 0x50 &&
+        bytes[2] === 0x44 &&
+        bytes[3] === 0x46);
+
+    if (isPdf) {
+      return { name: entry.name, xmlText: null, pdfBuffer: bytes };
+    }
+    return {
+      name: entry.name,
+      xmlText: new TextDecoder("utf-8").decode(bytes),
+      pdfBuffer: null,
+    };
+  }
 
   if (contentType.includes("multipart/form-data")) {
     let formData: FormData;
@@ -54,26 +92,26 @@ export async function POST(request: Request) {
 
     for (const entry of formData.getAll("files")) {
       if (entry instanceof File && entry.size > 0) {
-        if (entry.size > 5 * 1024 * 1024) {
+        if (entry.size > 10 * 1024 * 1024) {
           return NextResponse.json(
             {
               ok: false,
-              message: `Arquivo ${entry.name} excede o limite de 5 MB.`,
+              message: `Arquivo ${entry.name} excede o limite de 10 MB.`,
             },
             { status: 400 }
           );
         }
-        rawFiles.push({ name: entry.name, content: await entry.text() });
+        rawFiles.push(await extractEntry(entry));
       }
     }
     const single = formData.get("file");
     if (single instanceof File && single.size > 0 && rawFiles.length === 0) {
-      rawFiles.push({ name: single.name, content: await single.text() });
+      rawFiles.push(await extractEntry(single));
     }
   } else {
     let body: {
       companyCnpj?: string | null;
-      files?: Array<{ name?: string; content?: string }>;
+      files?: Array<{ name?: string; content?: string; base64Pdf?: string }>;
     };
     try {
       body = (await request.json()) as typeof body;
@@ -85,10 +123,18 @@ export async function POST(request: Request) {
     }
     companyCnpjFromClient = body.companyCnpj ?? null;
     for (const f of body.files ?? []) {
-      if (f.content) {
+      if (f.base64Pdf) {
+        const bin = Uint8Array.from(Buffer.from(f.base64Pdf, "base64"));
+        rawFiles.push({
+          name: f.name || "documento.pdf",
+          xmlText: null,
+          pdfBuffer: bin,
+        });
+      } else if (f.content) {
         rawFiles.push({
           name: f.name || "nf-e.xml",
-          content: f.content,
+          xmlText: f.content,
+          pdfBuffer: null,
         });
       }
     }
@@ -96,28 +142,121 @@ export async function POST(request: Request) {
 
   if (rawFiles.length === 0) {
     return NextResponse.json(
-      { ok: false, message: "Selecione ao menos um arquivo .xml de NF-e." },
+      { ok: false, message: "Selecione ao menos um arquivo .xml ou .pdf fiscal." },
       { status: 400 }
     );
   }
 
-  if (process.env.NEXT_PUBLIC_DS_TRANSPORTES_WMS_DATA_MODE !== "supabase") {
-    const results: XmlImportResultItem[] = rawFiles.map((f) => {
-      const parsed = parseNFeXml(f.content, {
-        companyCnpj: companyCnpjFromClient,
-      });
+  const isSupabaseMode =
+    process.env.NEXT_PUBLIC_DS_TRANSPORTES_WMS_DATA_MODE === "supabase";
+
+  let companyCnpj = companyCnpjFromClient;
+  let supabaseGuard:
+    | Awaited<ReturnType<typeof ensureSupabaseApiContext>>
+    | null = null;
+
+  if (isSupabaseMode) {
+    supabaseGuard = await ensureSupabaseApiContext(request, {
+      rateLimitKey: "nfe-import-xml-db",
+      rateLimitMax: 40,
+    });
+    if (!supabaseGuard.ok) return supabaseGuard.response;
+
+    const { ctx, admin } = supabaseGuard;
+    if (
+      !hasPermission(ctx.currentUser, "recebimentoPrazos") &&
+      !hasPermission(ctx.currentUser, "conferenciaEntrada") &&
+      !hasAnyAdminPermission(ctx.currentUser)
+    ) {
+      return NextResponse.json(
+        {
+          ok: false,
+          message: "Sem permissão para importar documentos XML/PDF.",
+        },
+        { status: 403 }
+      );
+    }
+
+    const { data: empresaRow } = await admin
+      .from("empresa_config")
+      .select("cnpj")
+      .limit(1)
+      .maybeSingle();
+    if (empresaRow?.cnpj) {
+      companyCnpj = String(empresaRow.cnpj);
+    }
+  }
+
+  // Parse de todos os arquivos primeiro (detectando XML MDF-e/CT-e/NF-e ou PDF Digital fallback)
+  const parsedBatch = await Promise.all(
+    rawFiles.map(async (raw) => ({
+      raw,
+      parsed: await parseUnifiedFiscalDocument({
+        fileName: raw.name,
+        xmlText: raw.xmlText,
+        pdfBuffer: raw.pdfBuffer,
+        companyCnpj,
+      }),
+    }))
+  );
+
+  // Ordenar top-down na árvore quando houver lote misto: MDF-e (58) -> CT-e (57) -> NF-e (55)
+  const rankDocType = (res: (typeof parsedBatch)[number]["parsed"]) => {
+    if (!res.ok) return 99;
+    if (res.docType === "MDFE") return 1;
+    if (res.docType === "CTE") return 2;
+    return 3;
+  };
+  const orderedBatch = [...parsedBatch].sort(
+    (a, b) => rankDocType(a.parsed) - rankDocType(b.parsed)
+  );
+
+  if (!isSupabaseMode) {
+    const results: XmlImportResultItem[] = orderedBatch.map(({ raw, parsed }) => {
       if (!parsed.ok) {
-        return { fileName: f.name, ok: false, error: parsed.error };
+        return {
+          fileName: raw.name,
+          ok: false,
+          isScannedPdf: parsed.isScannedPdf,
+          error: parsed.error,
+        };
+      }
+      if (parsed.docType === "MDFE") {
+        return {
+          fileName: raw.name,
+          ok: true,
+          docType: "MDFE",
+          sourceType: parsed.sourceType,
+          action: "PARSED_ONLY",
+          numeroNf: parsed.mdfe.numero,
+          chaveAcesso: parsed.mdfe.chave,
+          mdfeData: parsed.mdfe,
+        };
+      }
+      if (parsed.docType === "CTE") {
+        return {
+          fileName: raw.name,
+          ok: true,
+          docType: "CTE",
+          sourceType: parsed.sourceType,
+          action: "PARSED_ONLY",
+          numeroNf: parsed.cte.numero,
+          chaveAcesso: parsed.cte.chave,
+          dsTransportesConstaNaNota: parsed.cte.dsTransportesConstaNaNota,
+          cteData: parsed.cte,
+        };
       }
       return {
-        fileName: f.name,
+        fileName: raw.name,
         ok: true,
+        docType: "NFE",
+        sourceType: parsed.sourceType,
         action: "PARSED_ONLY",
-        numeroNf: parsed.data.numeroNf,
-        chaveAcesso: parsed.data.chaveAcesso,
-        itensCount: parsed.data.itens?.length ?? 0,
-        dsTransportesConstaNaNota: parsed.data.dsTransportesConstaNaNota,
-        data: parsed.data,
+        numeroNf: parsed.nfe.numeroNf,
+        chaveAcesso: parsed.nfe.chaveAcesso,
+        itensCount: parsed.nfe.itens?.length ?? 0,
+        dsTransportesConstaNaNota: parsed.nfe.dsTransportesConstaNaNota,
+        data: parsed.nfe,
       };
     });
 
@@ -128,332 +267,101 @@ export async function POST(request: Request) {
     });
   }
 
-  const guard = await ensureSupabaseApiContext(request, {
-    rateLimitKey: "nfe-import-xml-db",
-    rateLimitMax: 40,
-  });
-  if (!guard.ok) return guard.response;
-
-  const { ctx, admin } = guard;
-  if (
-    !hasPermission(ctx.currentUser, "recebimentoPrazos") &&
-    !hasPermission(ctx.currentUser, "conferenciaEntrada") &&
-    !hasAnyAdminPermission(ctx.currentUser)
-  ) {
-    return NextResponse.json(
-      {
-        ok: false,
-        message: "Sem permissão para importar XML de NF-e.",
-      },
-      { status: 403 }
-    );
-  }
-
-  const { data: empresaRow } = await admin
-    .from("empresa_config")
-    .select("cnpj")
-    .limit(1)
-    .maybeSingle();
-  const companyCnpj = empresaRow?.cnpj
-    ? String(empresaRow.cnpj)
-    : companyCnpjFromClient;
+  const { ctx, admin } = supabaseGuard as Extract<
+    typeof supabaseGuard,
+    { ok: true }
+  >;
 
   const results: XmlImportResultItem[] = [];
 
-  for (const f of rawFiles) {
-    const parsed = parseNFeXml(f.content, { companyCnpj });
+  for (const { raw, parsed } of orderedBatch) {
     if (!parsed.ok) {
-      results.push({ fileName: f.name, ok: false, error: parsed.error });
+      results.push({
+        fileName: raw.name,
+        ok: false,
+        isScannedPdf: parsed.isScannedPdf,
+        error: parsed.error,
+      });
       continue;
     }
 
-    const d = parsed.data;
-    const { data: existingNf } = await admin
-      .from("notas_fiscais")
-      .select("*")
-      .eq("chave_acesso", d.chaveAcesso)
-      .maybeSingle();
-
-    if (existingNf) {
-      const nfId = String(existingNf.id);
-      const nextExpectedVols = Math.max(
-        Number(existingNf.quantidade_volumes_conferida_entrada ?? 0),
-        d.quantidadeVolumesEsperada
-      );
-
-      const { error: updNfErr } = await admin
-        .from("notas_fiscais")
-        .update({
-          numero_nf: d.numeroNf,
-          serie: d.serie,
-          uf_emitente: d.ufEmitente,
-          aamm_emissao: d.aammEmissao,
-          emitente_razao_social: d.emitenteRazaoSocial,
-          emitente_nome_fantasia: d.emitenteNomeFantasia ?? null,
-          emitente_cnpj: d.emitenteCnpj,
-          destinatario_nome: d.destinatarioNome,
-          destinatario_documento: d.destinatarioDocumento,
-          destinatario_cidade: d.destinatarioCidade,
-          destinatario_uf: d.destinatarioUf,
-          data_emissao: d.dataEmissao ?? null,
-          transportadora_cnpj: d.transportadoraCnpj ?? null,
-          transportadora_nome: d.transportadoraNome ?? null,
-          ds_transportes_consta_na_nota: d.dsTransportesConstaNaNota ?? null,
-          quantidade_volumes_esperada: nextExpectedVols,
-          origem_dados: "XML_UPLOAD",
-          status_consulta: "COMPLETA",
-        })
-        .eq("id", nfId);
-
-      if (updNfErr) {
-        results.push({
-          fileName: f.name,
-          ok: false,
-          error: updNfErr.message,
-        });
+    if (parsed.docType === "MDFE") {
+      const res = await upsertMdfeTreeInSupabase({
+        admin,
+        actor: ctx.currentUser,
+        parsed: parsed.mdfe,
+      });
+      if (!res.ok) {
+        results.push({ fileName: raw.name, ok: false, error: res.error });
         continue;
       }
-
-      // Buscar itens já existentes e volumes/bipes já feitos para cruzamento automático
-      const [{ data: existingItems }, { data: existingVols }, { data: existingCarga }] =
-        await Promise.all([
-          admin
-            .from("nf_itens")
-            .select("*")
-            .eq("nf_id", nfId)
-            .eq("ativo", true),
-          admin
-            .from("volumes")
-            .select("*")
-            .eq("nota_fiscal_id", nfId)
-            .eq("ativo", true)
-            .order("numero_sequencial", { ascending: true }),
-          admin
-            .from("conferencia_carga_itens")
-            .select("*")
-            .eq("nota_fiscal_id", nfId)
-            .eq("removido", false),
-        ]);
-
-      // Inserir volumes faltantes caso XML traga quantidade maior que fallback anterior
-      const currentVols = existingVols ?? [];
-      if (d.quantidadeVolumesEsperada > currentVols.length) {
-        const extraRows = [];
-        const existingBarcodes = new Set(
-          currentVols.map((v) => String(v.codigo_barras).toUpperCase())
-        );
-        for (let i = currentVols.length; i < d.quantidadeVolumesEsperada; i++) {
-          const seq = i + 1;
-          let candidate = `DS-${d.numeroNf.slice(-6)}-${String(seq).padStart(2, "0")}`;
-          if (existingBarcodes.has(candidate)) {
-            candidate = `${candidate}-X${seq}`;
-          }
-          existingBarcodes.add(candidate);
-          extraRows.push({
-            nota_fiscal_id: nfId,
-            numero_sequencial: seq,
-            codigo_barras: candidate,
-            descricao_etiqueta: `Volume ${seq}/${d.quantidadeVolumesEsperada} — NF ${d.numeroNf}`,
-            ativo: true,
-          });
-        }
-        if (extraRows.length > 0) {
-          await admin.from("volumes").insert(extraRows);
-        }
-      }
-
-      let crossedItemsCount = 0;
-      const scannedCodes: Array<{
-        code: string;
-        conferidoEm: string;
-        conferidoPorId: string | null;
-        conferidoPor: string | null;
-      }> = [];
-
-      for (const c of existingCarga ?? []) {
-        scannedCodes.push({
-          code: String(c.codigo_barras).toUpperCase(),
-          conferidoEm: String(c.bipado_em),
-          conferidoPorId: c.conferente_id ? String(c.conferente_id) : null,
-          conferidoPor: c.conferente_codigo ? String(c.conferente_codigo) : null,
-        });
-      }
-      if (scannedCodes.length === 0) {
-        for (const v of currentVols) {
-          if (v.conferido_entrada) {
-            scannedCodes.push({
-              code: String(v.codigo_barras).toUpperCase(),
-              conferidoEm: String(
-                v.conferido_entrada_em ?? new Date().toISOString()
-              ),
-              conferidoPorId: v.conferido_entrada_por
-                ? String(v.conferido_entrada_por)
-                : null,
-              conferidoPor: v.conferido_entrada_codigo
-                ? String(v.conferido_entrada_codigo)
-                : null,
-            });
-          }
-        }
-      }
-
-      if ((existingItems ?? []).length === 0 && (d.itens?.length ?? 0) > 0) {
-        const itemsToInsert = (d.itens ?? []).map((it) => {
-          let qConf = 0;
-          let confEm: string | null = null;
-          let confPorId: string | null = null;
-          let confPor: string | null = null;
-
-          const validEans = new Set(
-            [it.cEan.toUpperCase(), it.cEanTrib.toUpperCase()].filter(
-              (e) => e !== "" && e !== "SEM GTIN"
-            )
-          );
-
-          if (validEans.size > 0) {
-            for (let idx = scannedCodes.length - 1; idx >= 0 && qConf < it.qCom; idx--) {
-              if (validEans.has(scannedCodes[idx].code)) {
-                qConf = Math.min(it.qCom, qConf + 1);
-                confEm = scannedCodes[idx].conferidoEm;
-                confPorId = scannedCodes[idx].conferidoPorId;
-                confPor = scannedCodes[idx].conferidoPor;
-                crossedItemsCount++;
-                scannedCodes.splice(idx, 1);
-              }
-            }
-          }
-
-          return {
-            nf_id: nfId,
-            c_prod: it.cProd,
-            c_ean: it.cEan,
-            c_ean_trib: it.cEanTrib,
-            x_prod: it.xProd,
-            u_com: it.uCom,
-            q_com: it.qCom,
-            lote: it.lote ?? null,
-            q_conferida: qConf,
-            status: qConf >= it.qCom ? "CONFERIDO" : "PENDENTE",
-            conferido_em: confEm,
-            conferido_por_id: confPorId,
-            conferido_por: confPor,
-            confirmado_manual: false,
-            ativo: true,
-          };
-        });
-
-        await admin.from("nf_itens").insert(itemsToInsert);
-      }
-
-      await writeServerAuditLog(admin, ctx.currentUser, {
-        categoria: "OPERACAO",
-        acao: "XML_IMPORTADO_VINCULADO_NF_EXISTENTE",
-        tabelaAfetada: "notas_fiscais",
-        registroId: nfId,
-        detalhes: `XML da NF ${d.numeroNf} vinculado à nota existente (${existingNf.origem_dados} → XML_UPLOAD) com ${d.itens?.length ?? 0} item(ns) e ${crossedItemsCount} cruzamento(s) automático(s).`,
-      });
-
       results.push({
-        fileName: f.name,
+        fileName: raw.name,
         ok: true,
-        action: "UPDATED_CROSS_MATCHED",
-        numeroNf: d.numeroNf,
-        chaveAcesso: d.chaveAcesso,
-        itensCount: d.itens?.length ?? 0,
-        crossedItemsCount,
-        dsTransportesConstaNaNota: d.dsTransportesConstaNaNota,
-        data: { ...d, nfExistenteId: nfId },
+        docType: "MDFE",
+        sourceType: parsed.sourceType,
+        action: "TREE_LINKED",
+        numeroNf: parsed.mdfe.numero,
+        chaveAcesso: parsed.mdfe.chave,
+        linkedCount: res.linkedCount,
+        mdfeData: parsed.mdfe,
       });
       continue;
     }
 
-    // Inserção prévia (AGUARDANDO_INICIO) para futura abertura na doca ou consulta
-    const { data: createdNf, error: insNfErr } = await admin
-      .from("notas_fiscais")
-      .insert({
-        chave_acesso: d.chaveAcesso,
-        numero_nf: d.numeroNf,
-        serie: d.serie,
-        uf_emitente: d.ufEmitente,
-        aamm_emissao: d.aammEmissao,
-        emitente_razao_social: d.emitenteRazaoSocial,
-        emitente_nome_fantasia: d.emitenteNomeFantasia ?? null,
-        emitente_cnpj: d.emitenteCnpj,
-        destinatario_nome: d.destinatarioNome,
-        destinatario_documento: d.destinatarioDocumento,
-        destinatario_cidade: d.destinatarioCidade,
-        destinatario_uf: d.destinatarioUf,
-        data_emissao: d.dataEmissao ?? null,
-        transportadora_cnpj: d.transportadoraCnpj ?? null,
-        transportadora_nome: d.transportadoraNome ?? null,
-        ds_transportes_consta_na_nota: d.dsTransportesConstaNaNota ?? null,
-        origem_dados: "XML_UPLOAD",
-        status_consulta: "COMPLETA",
-        sessao_entrada_id: null,
-        quantidade_volumes_esperada: d.quantidadeVolumesEsperada,
-        quantidade_volumes_conferida_entrada: 0,
-        quantidade_volumes_conferida_saida: 0,
-        status: "AGUARDANDO_INICIO",
-        ativo: true,
-      })
-      .select("id")
-      .single();
-
-    if (insNfErr || !createdNf) {
+    if (parsed.docType === "CTE") {
+      const res = await upsertCteTreeInSupabase({
+        admin,
+        actor: ctx.currentUser,
+        parsed: parsed.cte,
+      });
+      if (!res.ok) {
+        results.push({ fileName: raw.name, ok: false, error: res.error });
+        continue;
+      }
       results.push({
-        fileName: f.name,
-        ok: false,
-        error: insNfErr?.message || `Falha ao salvar XML da NF ${d.numeroNf}.`,
+        fileName: raw.name,
+        ok: true,
+        docType: "CTE",
+        sourceType: parsed.sourceType,
+        action: "TREE_LINKED",
+        numeroNf: parsed.cte.numero,
+        chaveAcesso: parsed.cte.chave,
+        linkedCount: res.linkedCount,
+        dsTransportesConstaNaNota: parsed.cte.dsTransportesConstaNaNota,
+        cteData: parsed.cte,
       });
       continue;
     }
 
-    if ((d.itens?.length ?? 0) > 0) {
-      await admin.from("nf_itens").insert(
-        (d.itens ?? []).map((it) => ({
-          nf_id: createdNf.id,
-          c_prod: it.cProd,
-          c_ean: it.cEan,
-          c_ean_trib: it.cEanTrib,
-          x_prod: it.xProd,
-          u_com: it.uCom,
-          q_com: it.qCom,
-          lote: it.lote ?? null,
-          q_conferida: 0,
-          status: "PENDENTE",
-          ativo: true,
-        }))
-      );
-    }
-
-    await admin.from("volumes").insert(
-      d.codigosVolumes.map((barcode, idx) => ({
-        nota_fiscal_id: createdNf.id,
-        numero_sequencial: idx + 1,
-        codigo_barras: barcode.toUpperCase(),
-        descricao_etiqueta: `Volume ${idx + 1}/${d.quantidadeVolumesEsperada} — NF ${d.numeroNf}`,
-        ativo: true,
-      }))
-    );
-
-    await writeServerAuditLog(admin, ctx.currentUser, {
-      categoria: "OPERACAO",
-      acao: "XML_IMPORTADO_PRE_CADASTRO",
-      tabelaAfetada: "notas_fiscais",
-      registroId: String(createdNf.id),
-      detalhes: `XML da NF ${d.numeroNf} importado antecipadamente (${d.itens?.length ?? 0} item(ns), ${d.quantidadeVolumesEsperada} vol(s)).`,
+    const res = await upsertNfDocumentInSupabase({
+      admin,
+      actor: ctx.currentUser,
+      d: parsed.nfe,
     });
 
+    if (!res.ok) {
+      results.push({ fileName: raw.name, ok: false, error: res.error });
+      continue;
+    }
+
     results.push({
-      fileName: f.name,
+      fileName: raw.name,
       ok: true,
-      action: "CREATED",
-      numeroNf: d.numeroNf,
-      chaveAcesso: d.chaveAcesso,
-      itensCount: d.itens?.length ?? 0,
-      crossedItemsCount: 0,
-      dsTransportesConstaNaNota: d.dsTransportesConstaNaNota,
-      data: { ...d, nfExistenteId: String(createdNf.id) },
+      docType: "NFE",
+      sourceType: parsed.sourceType,
+      action: res.action,
+      numeroNf: parsed.nfe.numeroNf,
+      chaveAcesso: parsed.nfe.chaveAcesso,
+      itensCount: parsed.nfe.itens?.length ?? 0,
+      crossedItemsCount: res.crossedItemsCount,
+      dsTransportesConstaNaNota: parsed.nfe.dsTransportesConstaNaNota,
+      data: {
+        ...parsed.nfe,
+        nfExistenteId: res.nfId,
+        cteId: res.cteId,
+        mdfeId: res.mdfeId,
+      },
     });
   }
 

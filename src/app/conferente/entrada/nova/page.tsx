@@ -31,8 +31,15 @@ import {
   runLaborIllusionSequence,
 } from "@/components/ux/LaborIllusionProgress";
 import { ShakeFeedback, TactileButton } from "@/components/ux/TactileButton";
+import {
+  AwaitingXmlChips,
+  CteGroupHeader,
+  MdfeGroupHeader,
+  PdfFallbackBadge,
+} from "@/components/wms/FiscalTreeBadges";
 import { playErrorBuzz, playSuccessBeep } from "@/lib/audio";
 import { parseNFeXml } from "@/lib/nfe/nf-data-provider";
+import { buildDocumentTreeGroups } from "@/lib/nfe/tree-linking";
 import {
   buildValidNfeKey,
   extractClean44KeyPostel,
@@ -92,6 +99,11 @@ export default function NovaEntradaPage() {
 
   const [simulateLookupFailure, setSimulateLookupFailure] = useState(false);
   const [scannedNfs, setScannedNfs] = useState<NFeParsedData[]>([]);
+  const [sessionCteIds, setSessionCteIds] = useState<string[]>([]);
+  const [sessionMdfeIds, setSessionMdfeIds] = useState<string[]>([]);
+  const [collapsedTreeIds, setCollapsedTreeIds] = useState<
+    Record<string, boolean>
+  >({});
   const [expandedKeys, setExpandedKeys] = useState<Record<string, boolean>>({});
   const [processingNfe, setProcessingNfe] = useState(false);
   const [nfeStepIdx, setNfeStepIdx] = useState(0);
@@ -382,12 +394,125 @@ export default function NovaEntradaPage() {
           newlyAdded.push(parsedNf);
         }
       }
+
+      // Se um CT-e/MDF-e foi importado e referenciar NFs já pré-cadastradas (AGUARDANDO_INICIO), incluí-las na carga atual
+      const referencedKeys = new Set<string>();
+      for (const c of importRes.parsedCtes) {
+        for (const k of c.chavesNfeVinculadas) referencedKeys.add(k);
+      }
+      for (const m of importRes.parsedMdfes) {
+        for (const k of m.chavesNfeVinculadas) referencedKeys.add(k);
+        if (m.motoristaNome && !motoristaNome.trim()) {
+          setMotoristaNome(normalizeDriverNamePostel(m.motoristaNome));
+        }
+        if (m.placa && !placaVeiculo.trim()) {
+          setPlacaVeiculo(normalizePlatePostel(m.placa));
+        }
+        setLinkedMdfes((prev) =>
+          prev.some((x) => x.chaveAcesso === m.chave)
+            ? prev
+            : [
+                ...prev,
+                {
+                  chaveAcesso: m.chave,
+                  numeroMdfe: m.numero,
+                  serie: m.serie,
+                  cnpj: m.cnpjEmitente,
+                },
+              ]
+        );
+      }
+
+      for (const refKey of referencedKeys) {
+        if (
+          scannedNfs.some((s) => s.chaveAcesso === refKey) ||
+          newlyAdded.some((s) => s.chaveAcesso === refKey)
+        ) {
+          continue;
+        }
+        const matchedNf = state.notasFiscais.find(
+          (n) =>
+            n.chaveAcesso === refKey &&
+            n.ativo &&
+            n.status === "AGUARDANDO_INICIO"
+        );
+        if (matchedNf) {
+          const nfItems = state.nfItens.filter(
+            (i) => i.nfId === matchedNf.id && i.ativo
+          );
+          newlyAdded.push({
+            chaveAcesso: matchedNf.chaveAcesso,
+            validaDigito: true,
+            ufEmitente: matchedNf.ufEmitente,
+            aammEmissao: matchedNf.aammEmissao,
+            emitenteCnpj: matchedNf.emitenteCnpj,
+            modelo: "55",
+            serie: matchedNf.serie,
+            numeroNf: matchedNf.numeroNf,
+            emitenteRazaoSocial: matchedNf.emitenteRazaoSocial,
+            emitenteNomeFantasia: matchedNf.emitenteNomeFantasia,
+            destinatarioNome: matchedNf.destinatarioNome,
+            destinatarioDocumento: matchedNf.destinatarioDocumento,
+            destinatarioCidade: matchedNf.destinatarioCidade,
+            destinatarioUf: matchedNf.destinatarioUf,
+            quantidadeVolumesEsperada: matchedNf.quantidadeVolumesEsperada,
+            codigosVolumes: state.volumes
+              .filter((v) => v.notaFiscalId === matchedNf.id && v.ativo)
+              .map((v) => v.codigoBarras),
+            origemDados: matchedNf.origemDados,
+            statusConsulta: matchedNf.statusConsulta,
+            dataEmissao: matchedNf.dataEmissao,
+            transportadoraCnpj: matchedNf.transportadoraCnpj,
+            transportadoraNome: matchedNf.transportadoraNome,
+            dsTransportesConstaNaNota: matchedNf.dsTransportesConstaNaNota,
+            cteId: matchedNf.cteId,
+            mdfeId: matchedNf.mdfeId,
+            itens: nfItems.map((it) => ({
+              cProd: it.cProd,
+              cEan: it.cEan,
+              cEanTrib: it.cEanTrib,
+              xProd: it.xProd,
+              uCom: it.uCom,
+              qCom: it.qCom,
+              lote: it.lote,
+            })),
+            nfExistenteId: matchedNf.id,
+          });
+        }
+      }
+
       if (newlyAdded.length > 0) {
         setScannedNfs((prev) => [...prev, ...newlyAdded]);
       }
-      const addedToSession = newlyAdded.length;
 
-      if (importRes.parsedNfs.length === 0 && fileList[0]) {
+      if (importRes.parsedCtes.length > 0) {
+        const cteKeys = new Set(importRes.parsedCtes.map((c) => c.chave));
+        const resolvedIds = state.cteDocumentos
+          .filter((c) => cteKeys.has(c.chave))
+          .map((c) => c.id);
+        if (resolvedIds.length > 0) {
+          setSessionCteIds((prev) =>
+            Array.from(new Set([...prev, ...resolvedIds]))
+          );
+        }
+      }
+      if (importRes.parsedMdfes.length > 0) {
+        const mdfeKeys = new Set(importRes.parsedMdfes.map((m) => m.chave));
+        const resolvedIds = state.mdfeDocumentos
+          .filter((m) => mdfeKeys.has(m.chave))
+          .map((m) => m.id);
+        if (resolvedIds.length > 0) {
+          setSessionMdfeIds((prev) =>
+            Array.from(new Set([...prev, ...resolvedIds]))
+          );
+        }
+      }
+
+      const addedToSession = newlyAdded.length;
+      const isOnlyXmlFile =
+        fileList.length === 1 && fileList[0].name.toLowerCase().endsWith(".xml");
+
+      if (!importRes.ok && isOnlyXmlFile && fileList[0]) {
         const fallbackLocal = parseNFeXml(await fileList[0].text(), {
           companyCnpj: state.empresaConfig.cnpj,
         });
@@ -402,7 +527,7 @@ export default function NovaEntradaPage() {
         }
       }
 
-      if (importRes.errors.length > 0 && importRes.parsedNfs.length === 0) {
+      if (importRes.errors.length > 0 && !importRes.ok) {
         playErrorBuzz();
         setScanFeedback((prev) => ({
           type: "error",
@@ -413,13 +538,27 @@ export default function NovaEntradaPage() {
       }
 
       playSuccessBeep();
+      const treeSummary = [
+        importRes.parsedMdfes.length > 0
+          ? `${importRes.parsedMdfes.length} MDF-e`
+          : null,
+        importRes.parsedCtes.length > 0
+          ? `${importRes.parsedCtes.length} CT-e`
+          : null,
+        importRes.parsedNfs.length > 0
+          ? `${importRes.parsedNfs.length} NF-e`
+          : null,
+      ]
+        .filter(Boolean)
+        .join(", ");
+
       setScanFeedback((prev) => ({
         type: "success",
-        text: `${importRes.parsedNfs.length} XML(s) lido(s): ${addedToSession} adicionado(s) ao caminhão, ${importRes.updatedAndCrossedCount} nota(s) existente(s) atualizada(s) (${importRes.crossedItemsTotal} cruzamento(s)).${
-          importRes.errors.length > 0
-            ? ` Erros: ${importRes.errors.join("; ")}`
+        text: `${treeSummary || "Documentos"} lido(s): ${addedToSession} NF(s) adicionada(s) ao caminhão, ${importRes.updatedAndCrossedCount} atualizada(s) (${importRes.crossedItemsTotal} cruzamento(s))${
+          importRes.pdfFallbackCount > 0
+            ? ` • ${importRes.pdfFallbackCount} via fallback PDF digital`
             : ""
-        }`,
+        }.${importRes.errors.length > 0 ? ` Avisos: ${importRes.errors.join("; ")}` : ""}`,
         key: (prev?.key ?? 0) + 1,
       }));
     } finally {
@@ -450,6 +589,7 @@ export default function NovaEntradaPage() {
         motoristaNome: validated.data.motoristaNome,
         placaVeiculo: validated.data.placaVeiculo,
         auxiliaresIds: auxiliares.map((a) => a.id),
+        linkedMdfeKeys: linkedMdfes.map((m) => m.chaveAcesso),
         nfs: scannedNfs,
       });
 
@@ -670,12 +810,12 @@ export default function NovaEntradaPage() {
                 className="inline-flex items-center gap-1.5 rounded-lg border border-[#0095EB]/30 bg-[#E6F4FD] px-3 py-1.5 text-xs font-bold text-[#007AC2] hover:bg-[#0095EB] hover:text-white transition"
               >
                 <FileCode2 className="h-3.5 w-3.5" />
-                <span>Importar XML da NF-e (.xml)</span>
+                <span>Importar XML / PDF Fiscal (.xml / .pdf)</span>
               </TactileButton>
               <input
                 ref={xmlInputRef}
                 type="file"
-                accept=".xml,text/xml,application/xml"
+                accept=".xml,.pdf,text/xml,application/xml,application/pdf"
                 multiple
                 className="hidden"
                 onChange={(e) => void handleXmlUpload(e)}
@@ -832,16 +972,94 @@ export default function NovaEntradaPage() {
             </span>
           </div>
 
-          {scannedNfs.length === 0 ? (
+          {scannedNfs.length === 0 &&
+          sessionCteIds.length === 0 &&
+          sessionMdfeIds.length === 0 ? (
             <p className="rounded-xl bg-[#F4F7F9] p-4 text-center text-xs text-[#64748B]">
-              Nenhuma NF lida ainda. Aponte a câmera para a DANFE, importe um XML
-              ou use o simulador acima.
+              Nenhuma NF lida ainda. Aponte a câmera para a DANFE, importe um XML ou
+              PDF digital ou use o simulador acima.
             </p>
           ) : (
-            <div className="space-y-2.5">
-              {scannedNfs.map((nf) => {
-                const isCte = getDocumentoFiscalInfo(nf.chaveAcesso).tipo === "CTE";
-                const shortNfNum = nf.numeroNf.replace(/^0+/, "") || nf.numeroNf;
+            (() => {
+              const scannedByKey = new Map(
+                scannedNfs.map((s) => [s.chaveAcesso, s])
+              );
+              const asNotas = scannedNfs.map((nf) => {
+                const dbNf = state.notasFiscais.find(
+                  (n) => n.chaveAcesso === nf.chaveAcesso && n.ativo
+                );
+                return {
+                  id: dbNf?.id ?? nf.chaveAcesso,
+                  chaveAcesso: nf.chaveAcesso,
+                  numeroNf: nf.numeroNf,
+                  serie: nf.serie,
+                  ufEmitente: nf.ufEmitente,
+                  aammEmissao: nf.aammEmissao,
+                  emitenteRazaoSocial: nf.emitenteRazaoSocial,
+                  emitenteNomeFantasia: nf.emitenteNomeFantasia ?? null,
+                  emitenteCnpj: nf.emitenteCnpj,
+                  destinatarioNome: nf.destinatarioNome,
+                  destinatarioDocumento: nf.destinatarioDocumento,
+                  destinatarioCidade: nf.destinatarioCidade,
+                  destinatarioUf: nf.destinatarioUf,
+                  origemDados: nf.origemDados,
+                  statusConsulta: nf.statusConsulta,
+                  cteId: nf.cteId ?? dbNf?.cteId ?? null,
+                  mdfeId: nf.mdfeId ?? dbNf?.mdfeId ?? null,
+                  quantidadeVolumesEsperada: nf.quantidadeVolumesEsperada,
+                  quantidadeVolumesConferidaEntrada: 0,
+                  quantidadeVolumesConferidaSaida: 0,
+                  status: "AGUARDANDO_INICIO" as const,
+                  ativo: true,
+                  criadoEm: dbNf?.criadoEm ?? "",
+                  atualizadoEm: dbNf?.atualizadoEm ?? "",
+                };
+              });
+
+              const relevantCteIds = new Set(sessionCteIds);
+              const relevantMdfeIds = new Set(sessionMdfeIds);
+              for (const n of asNotas) {
+                if (n.cteId) relevantCteIds.add(n.cteId);
+                if (n.mdfeId) relevantMdfeIds.add(n.mdfeId);
+              }
+              for (const c of state.cteDocumentos) {
+                if (
+                  relevantCteIds.has(c.id) ||
+                  (c.mdfeId && relevantMdfeIds.has(c.mdfeId))
+                ) {
+                  relevantCteIds.add(c.id);
+                  if (c.mdfeId) relevantMdfeIds.add(c.mdfeId);
+                }
+              }
+              for (const v of state.documentosVinculados) {
+                if (
+                  v.ativo &&
+                  asNotas.some((n) => n.chaveAcesso === v.chaveFilha)
+                ) {
+                  if (v.documentoPaiTipo === "CTE") {
+                    relevantCteIds.add(v.documentoPaiId);
+                  } else {
+                    relevantMdfeIds.add(v.documentoPaiId);
+                  }
+                }
+              }
+
+              const tree = buildDocumentTreeGroups({
+                notasFiscais: asNotas,
+                mdfeDocumentos: state.mdfeDocumentos.filter((m) =>
+                  relevantMdfeIds.has(m.id)
+                ),
+                cteDocumentos: state.cteDocumentos.filter((c) =>
+                  relevantCteIds.has(c.id)
+                ),
+                documentosVinculados: state.documentosVinculados,
+              });
+
+              const renderScannedNfCard = (nf: NFeParsedData) => {
+                const isCte =
+                  getDocumentoFiscalInfo(nf.chaveAcesso).tipo === "CTE";
+                const shortNfNum =
+                  nf.numeroNf.replace(/^0+/, "") || nf.numeroNf;
                 const totalItensUn =
                   nf.itens && nf.itens.length > 0
                     ? nf.itens.reduce((s, it) => s + it.qCom, 0)
@@ -850,7 +1068,9 @@ export default function NovaEntradaPage() {
                   totalItensUn === 1 ? "item" : "itens"
                 }`;
                 const isExpanded = Boolean(expandedKeys[nf.chaveAcesso]);
-                const hasProductLines = Boolean(nf.itens && nf.itens.length > 0);
+                const hasProductLines = Boolean(
+                  nf.itens && nf.itens.length > 0
+                );
                 const listRowsCount = hasProductLines
                   ? nf.itens!.length
                   : nf.codigosVolumes.length;
@@ -900,25 +1120,29 @@ export default function NovaEntradaPage() {
                               — {itemCountLabel}
                             </span>
                           </span>
-                          <span
-                            className={`rounded-md px-2 py-0.5 text-[10px] font-semibold ${
-                              nf.origemDados === "PENDENTE_XML" ||
+                          {nf.origemDados === "PDF_FALLBACK" ? (
+                            <PdfFallbackBadge />
+                          ) : (
+                            <span
+                              className={`rounded-md px-2 py-0.5 text-[10px] font-semibold ${
+                                nf.origemDados === "PENDENTE_XML" ||
+                                nf.origemDados === "PENDENTE_CONSULTA" ||
+                                nf.statusConsulta === "PENDENTE_XML"
+                                  ? "bg-[#FEF3C7] text-[#92400E]"
+                                  : "bg-[#E6F4FD] text-[#007AC2]"
+                              }`}
+                            >
+                              {nf.origemDados === "PENDENTE_XML" ||
                               nf.origemDados === "PENDENTE_CONSULTA" ||
                               nf.statusConsulta === "PENDENTE_XML"
-                                ? "bg-[#FEF3C7] text-[#92400E]"
-                                : "bg-[#E6F4FD] text-[#007AC2]"
-                            }`}
-                          >
-                            {nf.origemDados === "PENDENTE_XML" ||
-                            nf.origemDados === "PENDENTE_CONSULTA" ||
-                            nf.statusConsulta === "PENDENTE_XML"
-                              ? "PENDENTE_XML"
-                              : nf.origemDados === "XML_UPLOAD"
-                              ? `XML (${nf.itens?.length ?? 0} linhas)`
-                              : nf.origemDados === "EXTERNAL_API"
-                              ? `API SEFAZ (${nf.itens?.length ?? 0} linhas)`
-                              : `${nf.quantidadeVolumesEsperada} vol(s)`}
-                          </span>
+                                ? "PENDENTE_XML"
+                                : nf.origemDados === "XML_UPLOAD"
+                                ? `XML (${nf.itens?.length ?? 0} linhas)`
+                                : nf.origemDados === "EXTERNAL_API"
+                                ? `API SEFAZ (${nf.itens?.length ?? 0} linhas)`
+                                : `${nf.quantidadeVolumesEsperada} vol(s)`}
+                            </span>
+                          )}
                         </div>
                         <p className="text-[11px] text-[#64748B] truncate">
                           <strong className="text-[#0B1C26]">
@@ -1074,8 +1298,116 @@ export default function NovaEntradaPage() {
                     )}
                   </div>
                 );
-              })}
-            </div>
+              };
+
+              return (
+                <div className="space-y-3">
+                  {tree.mdfeGroups.map((group) => {
+                    const mExp =
+                      collapsedTreeIds[`mdfe-${group.mdfe.id}`] !== true;
+                    return (
+                      <div
+                        key={group.mdfe.id}
+                        className="rounded-xl border border-[#0B1C26]/20 bg-[#F4F7F9]/50 p-3 space-y-2.5"
+                      >
+                        <MdfeGroupHeader
+                          group={group}
+                          isExpanded={mExp}
+                          onToggle={() =>
+                            setCollapsedTreeIds((prev) => ({
+                              ...prev,
+                              [`mdfe-${group.mdfe.id}`]: mExp,
+                            }))
+                          }
+                        />
+                        {mExp && (
+                          <div className="pl-2 sm:pl-4 space-y-2.5">
+                            {group.ctes.map((branch) => {
+                              const cExp =
+                                collapsedTreeIds[`cte-${branch.cte.id}`] !== true;
+                              return (
+                                <div key={branch.cte.id} className="space-y-2">
+                                  <CteGroupHeader
+                                    branch={branch}
+                                    isExpanded={cExp}
+                                    onToggle={() =>
+                                      setCollapsedTreeIds((prev) => ({
+                                        ...prev,
+                                        [`cte-${branch.cte.id}`]: cExp,
+                                      }))
+                                    }
+                                  />
+                                  {cExp && (
+                                    <div className="pl-2 sm:pl-4 space-y-2">
+                                      {branch.notasFiscais.map((nf) => {
+                                        const orig = scannedByKey.get(
+                                          nf.chaveAcesso
+                                        );
+                                        return orig
+                                          ? renderScannedNfCard(orig)
+                                          : null;
+                                      })}
+                                      <AwaitingXmlChips
+                                        chaves={branch.aguardandoXmlChaves}
+                                      />
+                                    </div>
+                                  )}
+                                </div>
+                              );
+                            })}
+                            {group.notasDiretas.map((nf) => {
+                              const orig = scannedByKey.get(nf.chaveAcesso);
+                              return orig ? renderScannedNfCard(orig) : null;
+                            })}
+                            <AwaitingXmlChips
+                              chaves={group.aguardandoXmlChaves}
+                            />
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })}
+
+                  {tree.standaloneCtes.map((branch) => {
+                    const cExp =
+                      collapsedTreeIds[`cte-${branch.cte.id}`] !== true;
+                    return (
+                      <div
+                        key={branch.cte.id}
+                        className="rounded-xl border border-[#7C3AED]/25 bg-[#F4F7F9]/50 p-3 space-y-2"
+                      >
+                        <CteGroupHeader
+                          branch={branch}
+                          isExpanded={cExp}
+                          onToggle={() =>
+                            setCollapsedTreeIds((prev) => ({
+                              ...prev,
+                              [`cte-${branch.cte.id}`]: cExp,
+                            }))
+                          }
+                        />
+                        {cExp && (
+                          <div className="pl-2 sm:pl-4 space-y-2">
+                            {branch.notasFiscais.map((nf) => {
+                              const orig = scannedByKey.get(nf.chaveAcesso);
+                              return orig ? renderScannedNfCard(orig) : null;
+                            })}
+                            <AwaitingXmlChips
+                              chaves={branch.aguardandoXmlChaves}
+                            />
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })}
+
+                  {tree.standaloneNfs.map((nf) => {
+                    const orig = scannedByKey.get(nf.chaveAcesso);
+                    return orig ? renderScannedNfCard(orig) : null;
+                  })}
+                </div>
+              );
+            })()
           )}
 
           <TactileButton

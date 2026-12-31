@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import { z } from "zod";
+import { formatCNPJ, sanitizeDigits } from "@/lib/nfe-parser";
 import { validarChaveNFe } from "@/lib/nfe/nf-data-provider";
 import {
   aberturaSessaoSchema,
@@ -9,6 +10,10 @@ import {
   ensureSupabaseApiContext,
   writeServerAuditLog,
 } from "@/lib/supabase/api-helpers";
+import {
+  resolveTreeLinksForNfKeyInSupabase,
+  upsertMdfeTreeInSupabase,
+} from "@/lib/supabase/tree-persistence";
 
 const parsedNfInputSchema = z.object({
   chaveAcesso: nfeChaveSchema,
@@ -28,6 +33,7 @@ const parsedNfInputSchema = z.object({
   origemDados: z
     .enum([
       "XML_UPLOAD",
+      "PDF_FALLBACK",
       "EXTERNAL_API",
       "MOCK",
       "PENDENTE_XML",
@@ -43,6 +49,8 @@ const parsedNfInputSchema = z.object({
   transportadoraCnpj: z.string().nullable().optional(),
   transportadoraNome: z.string().nullable().optional(),
   dsTransportesConstaNaNota: z.boolean().nullable().optional(),
+  mdfeId: z.string().uuid().nullable().optional(),
+  cteId: z.string().uuid().nullable().optional(),
   itens: z
     .array(
       z.object({
@@ -60,6 +68,7 @@ const parsedNfInputSchema = z.object({
 
 const entrySessionBodySchema = aberturaSessaoSchema.extend({
   auxiliaresIds: z.array(z.string().uuid()).default([]),
+  linkedMdfeKeys: z.array(nfeChaveSchema).default([]),
   nfs: z
     .array(parsedNfInputSchema)
     .min(1, "Leia ao menos uma NF-e de 44 dígitos para iniciar."),
@@ -96,7 +105,8 @@ export async function POST(request: Request) {
     );
   }
 
-  const { motoristaNome, placaVeiculo, auxiliaresIds, nfs } = parsed.data;
+  const { motoristaNome, placaVeiculo, auxiliaresIds, linkedMdfeKeys, nfs } =
+    parsed.data;
   const { ctx, admin } = guard;
 
   // Revalidar Módulo 11 de cada chave no servidor
@@ -200,16 +210,53 @@ export async function POST(request: Request) {
     }
   }
 
+  // Vincular MDF-es bipados pela câmera durante a abertura da entrada
+  let defaultCameraMdfeId: string | null = null;
+  for (const mdfeKey of linkedMdfeKeys) {
+    const check = validarChaveNFe(mdfeKey);
+    if (!check.valid || check.modelo !== "58") continue;
+    const res = await upsertMdfeTreeInSupabase({
+      admin,
+      actor: ctx.currentUser,
+      parsed: {
+        chave: check.chaveLimpa,
+        numero: check.numeroNf.padStart(9, "0"),
+        serie: check.serie,
+        cnpjEmitente: formatCNPJ(sanitizeDigits(check.cnpjEmitente)),
+        motoristaNome,
+        placa: placaVeiculo,
+        chavesCteVinculadas: [],
+        chavesNfeVinculadas: nfs.map((n) => n.chaveAcesso),
+        origemDados: "CAMERA_CHAVE",
+      },
+    });
+    if (res.ok && !defaultCameraMdfeId) {
+      defaultCameraMdfeId = res.mdfeId;
+    }
+  }
+
   // Inserir ou vincular NFs pré-importadas via XML e seus volumes/itens
   for (const nf of nfs) {
+    const treeLinks = await resolveTreeLinksForNfKeyInSupabase(
+      admin,
+      nf.chaveAcesso
+    );
+    const resolvedCteId = nf.cteId ?? treeLinks.cteId;
+    const resolvedMdfeId =
+      nf.mdfeId ?? treeLinks.mdfeId ?? defaultCameraMdfeId;
+
     const preId = preRegisteredByKey.get(nf.chaveAcesso);
     if (preId) {
+      const updatePayload: Record<string, unknown> = {
+        sessao_entrada_id: sessao.id,
+        status: "EM_CONFERENCIA",
+      };
+      if (resolvedCteId) updatePayload.cte_id = resolvedCteId;
+      if (resolvedMdfeId) updatePayload.mdfe_id = resolvedMdfeId;
+
       const { error: linkErr } = await admin
         .from("notas_fiscais")
-        .update({
-          sessao_entrada_id: sessao.id,
-          status: "EM_CONFERENCIA",
-        })
+        .update(updatePayload)
         .eq("id", preId);
 
       if (linkErr) {
@@ -251,6 +298,8 @@ export async function POST(request: Request) {
         transportadora_nome: nf.transportadoraNome ?? null,
         ds_transportes_consta_na_nota: nf.dsTransportesConstaNaNota ?? null,
         sessao_entrada_id: sessao.id,
+        cte_id: resolvedCteId,
+        mdfe_id: resolvedMdfeId,
         quantidade_volumes_esperada: nf.quantidadeVolumesEsperada,
         quantidade_volumes_conferida_entrada: 0,
         quantidade_volumes_conferida_saida: 0,

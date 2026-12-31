@@ -31,6 +31,7 @@ export type StatusNF =
 
 export type OrigemDadosNF =
   | "XML_UPLOAD"
+  | "PDF_FALLBACK"
   | "EXTERNAL_API"
   | "MOCK"
   | "PENDENTE_XML"
@@ -191,6 +192,8 @@ export interface NotaFiscal {
   dsTransportesConstaNaNota?: boolean | null;
   sessaoEntradaId?: string | null;
   sessaoSaidaId?: string | null;
+  mdfeId?: string | null;
+  cteId?: string | null;
   motoristaEntrada?: string | null;
   placaEntrada?: string | null;
   conferenteEntradaResumo?: string | null;
@@ -295,6 +298,82 @@ export interface NFeParsedData {
   dsTransportesConstaNaNota?: boolean | null;
   itens?: ParsedNFeItemInput[];
   nfExistenteId?: string | null;
+  mdfeId?: string | null;
+  cteId?: string | null;
+  alertaFallbackPdf?: string | null;
+}
+
+export type OrigemDocumentoMdfe = "XML_UPLOAD" | "CAMERA_CHAVE";
+export type OrigemDocumentoCte = "XML_UPLOAD" | "PDF_FALLBACK" | "CAMERA_CHAVE";
+
+export interface MdfeDocumento {
+  id: string;
+  chave: string; // 44 dígitos
+  numero: string;
+  serie: string;
+  cnpjEmitente: string;
+  motoristaNome?: string | null;
+  placa?: string | null;
+  origemDados: OrigemDocumentoMdfe;
+  ativo: boolean;
+  criadoEm: string;
+  atualizadoEm: string;
+}
+
+export interface CteDocumento {
+  id: string;
+  chave: string; // 44 dígitos
+  numero: string;
+  serie: string;
+  cnpjTransportadora: string;
+  remetente: string;
+  destinatario: string;
+  pesoTotal?: number | null;
+  volumesTotal: number;
+  mdfeId?: string | null;
+  origemDados: OrigemDocumentoCte;
+  ativo: boolean;
+  criadoEm: string;
+  atualizadoEm: string;
+}
+
+export interface DocumentoVinculado {
+  id: string;
+  documentoPaiTipo: "MDFE" | "CTE";
+  documentoPaiId: string;
+  chaveFilha: string; // 44 dígitos
+  modeloFilho: "55" | "57";
+  status: "AGUARDANDO_XML" | "VINCULADO";
+  ativo: boolean;
+  criadoEm: string;
+  atualizadoEm: string;
+}
+
+export interface CteParsedData {
+  chave: string;
+  numero: string;
+  serie: string;
+  cnpjTransportadora: string;
+  remetente: string;
+  destinatario: string;
+  pesoTotal: number | null;
+  volumesTotal: number;
+  chavesNfeVinculadas: string[];
+  origemDados: OrigemDocumentoCte;
+  dsTransportesConstaNaNota?: boolean | null;
+  alertaFallbackPdf?: string | null;
+}
+
+export interface MdfeParsedData {
+  chave: string;
+  numero: string;
+  serie: string;
+  cnpjEmitente: string;
+  motoristaNome?: string | null;
+  placa?: string | null;
+  chavesCteVinculadas: string[];
+  chavesNfeVinculadas: string[];
+  origemDados: OrigemDocumentoMdfe;
 }
 
 export interface PrazoInfo {
@@ -389,6 +468,9 @@ export interface WmsStoreState {
   volumes: VolumeNF[];
   bipagens: Bipagem[];
   conferenciaCargaItens: ConferenciaCargaItem[];
+  mdfeDocumentos: MdfeDocumento[];
+  cteDocumentos: CteDocumento[];
+  documentosVinculados: DocumentoVinculado[];
   registrosEnviados: RegistroEnviado[];
   auditoriaLogs: AuditoriaLog[];
   alertasModalAckSessionId?: string | null;

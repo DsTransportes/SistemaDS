@@ -7,7 +7,10 @@ import type {
   AuxiliarSessao,
   Bipagem,
   ConferenciaCargaItem,
+  CteDocumento,
+  DocumentoVinculado,
   EmpresaConfig,
+  MdfeDocumento,
   NfItem,
   NotaFiscal,
   PerfilUsuario,
@@ -177,6 +180,8 @@ export function mapNotaFiscalRow(
         : null,
     sessaoEntradaId: row.sessao_entrada_id ? String(row.sessao_entrada_id) : null,
     sessaoSaidaId: row.sessao_saida_id ? String(row.sessao_saida_id) : null,
+    mdfeId: row.mdfe_id ? String(row.mdfe_id) : null,
+    cteId: row.cte_id ? String(row.cte_id) : null,
     motoristaEntrada: sessaoEnt?.motoristaNome ?? null,
     placaEntrada: sessaoEnt?.placaVeiculo ?? null,
     conferenteEntradaResumo: sessaoEnt
@@ -407,5 +412,69 @@ export function mapConferenciaCargaItemRow(
       ? String(row.removido_por_adm_nome)
       : null,
     removidoMotivo: row.removido_motivo ? String(row.removido_motivo) : null,
+  };
+}
+
+export function mapMdfeDocumentoRow(
+  row: Record<string, unknown>
+): MdfeDocumento {
+  return {
+    id: String(row.id),
+    chave: String(row.chave ?? ""),
+    numero: String(row.numero ?? ""),
+    serie: String(row.serie ?? ""),
+    cnpjEmitente: String(row.cnpj_emitente ?? ""),
+    motoristaNome: row.motorista_nome ? String(row.motorista_nome) : null,
+    placa: row.placa ? String(row.placa) : null,
+    origemDados:
+      (String(row.origem_dados ?? "XML_UPLOAD") as MdfeDocumento["origemDados"]) ||
+      "XML_UPLOAD",
+    ativo: row.ativo !== false,
+    criadoEm: String(row.criado_em ?? ""),
+    atualizadoEm: String(row.atualizado_em ?? ""),
+  };
+}
+
+export function mapCteDocumentoRow(row: Record<string, unknown>): CteDocumento {
+  return {
+    id: String(row.id),
+    chave: String(row.chave ?? ""),
+    numero: String(row.numero ?? ""),
+    serie: String(row.serie ?? ""),
+    cnpjTransportadora: String(row.cnpj_transportadora ?? ""),
+    remetente: String(row.remetente ?? ""),
+    destinatario: String(row.destinatario ?? ""),
+    pesoTotal:
+      row.peso_total !== null && row.peso_total !== undefined
+        ? Number(row.peso_total)
+        : null,
+    volumesTotal: Number(row.volumes_total ?? 0),
+    mdfeId: row.mdfe_id ? String(row.mdfe_id) : null,
+    origemDados:
+      (String(row.origem_dados ?? "XML_UPLOAD") as CteDocumento["origemDados"]) ||
+      "XML_UPLOAD",
+    ativo: row.ativo !== false,
+    criadoEm: String(row.criado_em ?? ""),
+    atualizadoEm: String(row.atualizado_em ?? ""),
+  };
+}
+
+export function mapDocumentoVinculadoRow(
+  row: Record<string, unknown>
+): DocumentoVinculado {
+  return {
+    id: String(row.id),
+    documentoPaiTipo:
+      String(row.documento_pai_tipo ?? "CTE") === "MDFE" ? "MDFE" : "CTE",
+    documentoPaiId: String(row.documento_pai_id ?? ""),
+    chaveFilha: String(row.chave_filha ?? ""),
+    modeloFilho: String(row.modelo_filho ?? "55") === "57" ? "57" : "55",
+    status:
+      String(row.status ?? "AGUARDANDO_XML") === "VINCULADO"
+        ? "VINCULADO"
+        : "AGUARDANDO_XML",
+    ativo: row.ativo !== false,
+    criadoEm: String(row.criado_em ?? ""),
+    atualizadoEm: String(row.atualizado_em ?? ""),
   };
 }

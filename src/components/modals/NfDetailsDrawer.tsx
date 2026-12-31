@@ -23,6 +23,10 @@ import {
 import { NfStatusBadge, PrazoBadge } from "@/components/ui/StatusBadge";
 import { TactileButton, triggerHapticTap } from "@/components/ux/TactileButton";
 import {
+  formatShortDocNumber,
+  PdfFallbackBadge,
+} from "@/components/wms/FiscalTreeBadges";
+import {
   computePrazoInfo,
   formatDateBR,
   formatDateTimeBR,
@@ -32,6 +36,8 @@ import {
 import { matchesPostelSearch } from "@/lib/postel";
 import type {
   Bipagem,
+  CteDocumento,
+  MdfeDocumento,
   NfItem,
   NotaFiscal,
   RegistroEnviado,
@@ -59,6 +65,8 @@ interface NfDetailsDrawerProps {
   nf: NotaFiscal | null;
   volumes: VolumeNF[];
   nfItens?: NfItem[];
+  cteDoc?: CteDocumento | null;
+  mdfeDoc?: MdfeDocumento | null;
   entradaSessao?: SessaoConferencia | null;
   saidaSessao?: SessaoConferencia | null;
   bipagens?: Bipagem[];
@@ -74,6 +82,8 @@ export function NfDetailsDrawer({
   nf,
   volumes,
   nfItens = [],
+  cteDoc,
+  mdfeDoc,
   entradaSessao,
   saidaSessao,
   bipagens = [],
@@ -243,6 +253,19 @@ export function NfDetailsDrawer({
                     </span>
                     <NfStatusBadge status={nf.status} />
                     <PrazoBadge cor={prazo.cor} label={prazo.label} />
+                    {nf.origemDados === "PDF_FALLBACK" && (
+                      <PdfFallbackBadge compact />
+                    )}
+                    {cteDoc && (
+                      <span className="rounded bg-[#7C3AED] px-2 py-0.5 font-mono text-[11px] font-bold text-white">
+                        CT-e {formatShortDocNumber(cteDoc.numero)}
+                      </span>
+                    )}
+                    {mdfeDoc && (
+                      <span className="rounded bg-[#0095EB] px-2 py-0.5 font-mono text-[11px] font-bold text-white">
+                        MDF-e {formatShortDocNumber(mdfeDoc.numero)}
+                      </span>
+                    )}
                   </div>
 
                   <div className="flex flex-wrap items-center gap-2">
