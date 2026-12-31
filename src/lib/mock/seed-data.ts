@@ -8,6 +8,7 @@ import type {
   AuditoriaLog,
   Bipagem,
   ConferenciaCargaItem,
+  NfItem,
   NotaFiscal,
   RegistroEnviado,
   SessaoConferencia,
@@ -265,7 +266,8 @@ export function createInitialSeedState(now = new Date()): WmsStoreState {
       destinatarioDocumento: "21.908.345/0002-18",
       destinatarioCidade: "Campinas",
       destinatarioUf: "SP",
-      origemDados: "CONSULTA_SEFAZ",
+      origemDados: "XML_UPLOAD",
+      statusConsulta: "COMPLETA",
       sessaoEntradaId: "ses-ent-live-01",
       motoristaEntrada: "Roberto Almeida Ferreira",
       placaEntrada: "FGH4J82",
@@ -480,7 +482,8 @@ export function createInitialSeedState(now = new Date()): WmsStoreState {
       destinatarioDocumento: "33.412.890/0001-44",
       destinatarioCidade: "Curitiba",
       destinatarioUf: "PR",
-      origemDados: "PENDENTE_CONSULTA",
+      origemDados: "PENDENTE_XML",
+      statusConsulta: "PENDENTE_XML",
       sessaoEntradaId: "ses-ent-hist-02",
       motoristaEntrada: "Valdir José Martins",
       placaEntrada: "KLM9C44",
@@ -791,6 +794,37 @@ export function createInitialSeedState(now = new Date()): WmsStoreState {
       };
     });
 
+  const nfItens: NfItem[] = [
+    {
+      id: "nfi-live-02-1",
+      nfId: "nf-live-02",
+      cProd: "VV-ARZ-005",
+      cEan: "7891000100103",
+      cEanTrib: "7891000100103",
+      xProd: "Fardo Arroz Tipo 1 Vale Verde 5kg (c/ 6 pcts)",
+      uCom: "FD",
+      qCom: 2,
+      qConferida: 0,
+      status: "PENDENTE",
+      confirmadoManual: false,
+      ativo: true,
+    },
+    {
+      id: "nfi-live-02-2",
+      nfId: "nf-live-02",
+      cProd: "VV-OLE-090",
+      cEan: "SEM GTIN",
+      cEanTrib: "SEM GTIN",
+      xProd: "Caixa Óleo Vegetal Industrial 20L (Sem GTIN)",
+      uCom: "CX",
+      qCom: 1,
+      qConferida: 0,
+      status: "PENDENTE",
+      confirmadoManual: false,
+      ativo: true,
+    },
+  ];
+
   return {
     version: 1,
     empresaConfig: {
@@ -809,6 +843,7 @@ export function createInitialSeedState(now = new Date()): WmsStoreState {
     usuarios,
     sessoes,
     notasFiscais,
+    nfItens,
     volumes,
     bipagens,
     conferenciaCargaItens,

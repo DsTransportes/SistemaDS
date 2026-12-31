@@ -30,9 +30,23 @@ export type StatusNF =
   | "ENVIADA";
 
 export type OrigemDadosNF =
+  | "XML_UPLOAD"
+  | "EXTERNAL_API"
+  | "MOCK"
+  | "PENDENTE_XML"
   | "CONSULTA_SEFAZ"
   | "PENDENTE_CONSULTA"
   | "FALLBACK_MANUAL_CAMERA";
+
+export type StatusConsultaNF = "COMPLETA" | "RESUMIDA" | "PENDENTE_XML";
+
+export type StatusNFItem = "PENDENTE" | "CONFERIDO" | "DIVERGENTE";
+
+export interface NfeIntegrationStatus {
+  xmlParserActive: boolean;
+  externalApiActive: boolean;
+  providerMode: "mock" | "xml_upload" | "external_api";
+}
 
 export type CorPrazo = "VERMELHO" | "AMARELO" | "VERDE" | "SEM_PRAZO";
 
@@ -117,6 +131,33 @@ export interface VolumeNF {
   ativo: boolean;
 }
 
+export interface ParsedNFeItemInput {
+  cProd: string;
+  cEan: string;
+  cEanTrib: string;
+  xProd: string;
+  uCom: string;
+  qCom: number;
+}
+
+export interface NfItem {
+  id: string;
+  nfId: string;
+  cProd: string;
+  cEan: string;
+  cEanTrib: string;
+  xProd: string;
+  uCom: string;
+  qCom: number;
+  qConferida: number;
+  status: StatusNFItem;
+  conferidoEm?: string | null;
+  conferidoPorId?: string | null;
+  conferidoPor?: string | null;
+  confirmadoManual: boolean;
+  ativo: boolean;
+}
+
 export interface NotaFiscal {
   id: string;
   chaveAcesso: string; // 44 dígitos
@@ -132,6 +173,11 @@ export interface NotaFiscal {
   destinatarioCidade: string;
   destinatarioUf: string;
   origemDados: OrigemDadosNF;
+  statusConsulta?: StatusConsultaNF;
+  dataEmissao?: string | null;
+  transportadoraCnpj?: string | null;
+  transportadoraNome?: string | null;
+  dsTransportesConstaNaNota?: boolean | null;
   sessaoEntradaId?: string | null;
   sessaoSaidaId?: string | null;
   motoristaEntrada?: string | null;
@@ -231,6 +277,13 @@ export interface NFeParsedData {
   quantidadeVolumesEsperada: number;
   codigosVolumes: string[];
   origemDados: OrigemDadosNF;
+  statusConsulta?: StatusConsultaNF;
+  dataEmissao?: string | null;
+  transportadoraCnpj?: string | null;
+  transportadoraNome?: string | null;
+  dsTransportesConstaNaNota?: boolean | null;
+  itens?: ParsedNFeItemInput[];
+  nfExistenteId?: string | null;
 }
 
 export interface PrazoInfo {
@@ -249,8 +302,10 @@ export interface ScanResult {
     | "SESSION_NOT_FOUND"
     | "INVALID_STATE";
   message: string;
+  scanKind?: "VOLUME" | "ITEM_PRODUTO";
   notaFiscal?: NotaFiscal;
   volume?: VolumeNF;
+  nfItem?: NfItem;
   nfCompleta?: boolean;
   bipagem?: Bipagem;
 }
@@ -278,6 +333,7 @@ export interface ConferenciaCargaItem {
   bipagemId?: string | null;
   codigoBarras: string;
   descricaoVolume: string;
+  nfItemId?: string | null;
   conferenteId: string;
   conferenteNome: string;
   conferenteCodigo: string;
@@ -299,6 +355,7 @@ export interface WmsStoreState {
   usuarios: Usuario[];
   sessoes: SessaoConferencia[];
   notasFiscais: NotaFiscal[];
+  nfItens: NfItem[];
   volumes: VolumeNF[];
   bipagens: Bipagem[];
   conferenciaCargaItens: ConferenciaCargaItem[];

@@ -10,6 +10,7 @@ import {
   mapConferenciaCargaItemRow,
   mapEmpresaConfigRow,
   mapEnviadoRow,
+  mapNfItemRow,
   mapNotaFiscalRow,
   mapSessaoRow,
   mapUsuarioRow,
@@ -67,6 +68,7 @@ export async function fetchScopedSupabaseContext() {
     sessoesRes,
     auxRes,
     nfsRes,
+    nfItensRes,
     volsRes,
     bipsRes,
     cargaRes,
@@ -93,6 +95,12 @@ export async function fetchScopedSupabaseContext() {
       .eq("ativo", true)
       .order("criado_em", { ascending: false })
       .limit(300),
+    supabase
+      .from("nf_itens")
+      .select("*")
+      .eq("ativo", true)
+      .order("criado_em", { ascending: true })
+      .limit(2000),
     supabase
       .from("volumes")
       .select("*")
@@ -147,6 +155,9 @@ export async function fetchScopedSupabaseContext() {
   const empresaConfig = mapEmpresaConfigRow(
     (empresaRes.data ?? null) as Record<string, unknown> | null
   );
+  const nfItens = (nfItensRes.data ?? []).map((r) =>
+    mapNfItemRow(r as Record<string, unknown>)
+  );
   const volumes = (volsRes.data ?? []).map((r) =>
     mapVolumeRow(r as Record<string, unknown>, usersById)
   );
@@ -169,6 +180,7 @@ export async function fetchScopedSupabaseContext() {
     usuarios,
     sessoes,
     notasFiscais,
+    nfItens,
     volumes,
     bipagens,
     conferenciaCargaItens,

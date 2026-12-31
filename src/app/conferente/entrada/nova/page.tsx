@@ -30,13 +30,13 @@ import {
 import { ShakeFeedback, TactileButton } from "@/components/ux/TactileButton";
 import { playErrorBuzz, playSuccessBeep } from "@/lib/audio";
 import { parseNFeXml } from "@/lib/nfe/nf-data-provider";
-import { buildValidNfeKey, parseNfeAccessKey } from "@/lib/nfe-parser";
+import { buildValidNfeKey } from "@/lib/nfe-parser";
 import {
   normalizeDriverNamePostel,
   normalizePlatePostel,
 } from "@/lib/postel";
 import { aberturaSessaoSchema } from "@/lib/security/validation";
-import type { NFeParsedData } from "@/types/wms";
+import type { MetodoLeitura, NFeParsedData } from "@/types/wms";
 
 const DRAFT_KEY = "ds-transportes-wms:entry-draft:v1";
 
@@ -50,7 +50,13 @@ const NFE_READ_STEPS = [
 export default function NovaEntradaPage() {
   const router = useRouter();
   const xmlInputRef = useRef<HTMLInputElement | null>(null);
-  const { state, resolveAuxiliaryCandidate, openEntrySession } = useWms();
+  const {
+    state,
+    resolveAuxiliaryCandidate,
+    openEntrySession,
+    consultNfeKey,
+    importXmlFiles,
+  } = useWms();
 
   const [motoristaNome, setMotoristaNome] = useState("");
   const [placaVeiculo, setPlacaVeiculo] = useState("");
@@ -172,7 +178,7 @@ export default function NovaEntradaPage() {
     setAuxInput("");
   };
 
-  const registerParsedNf = (data: NFeParsedData) => {
+  const registerParsedNf = (data: NFeParsedData, fonteLabel?: string) => {
     if (scannedNfs.some((n) => n.chaveAcesso === data.chaveAcesso)) {
       playErrorBuzz();
       setScanFeedback((prev) => ({
@@ -182,73 +188,125 @@ export default function NovaEntradaPage() {
       }));
       return;
     }
-    if (state.notasFiscais.some((n) => n.chaveAcesso === data.chaveAcesso)) {
+    const existingInDb = state.notasFiscais.find(
+      (n) => n.chaveAcesso === data.chaveAcesso && n.ativo
+    );
+    if (existingInDb && existingInDb.status !== "AGUARDANDO_INICIO") {
       playErrorBuzz();
       setScanFeedback((prev) => ({
         type: "error",
-        text: `NF ${data.numeroNf} já consta registrada no sistema.`,
+        text: `NF ${data.numeroNf} já consta registrada no sistema (${existingInDb.status}).`,
         key: (prev?.key ?? 0) + 1,
       }));
       return;
     }
     playSuccessBeep();
     setScannedNfs((prev) => [data, ...prev]);
+    const isPendente =
+      data.origemDados === "PENDENTE_XML" ||
+      data.origemDados === "PENDENTE_CONSULTA" ||
+      data.statusConsulta === "PENDENTE_XML";
     setScanFeedback((prev) => ({
       type: "success",
-      text:
-        data.origemDados === "PENDENTE_CONSULTA"
-          ? `NF ${data.numeroNf} capturada com fallback "Pendente de consulta" (descarga liberada).`
-          : `NF ${data.numeroNf} destrinchada com sucesso (${data.quantidadeVolumesEsperada} vols).`,
+      text: isPendente
+        ? `NF ${data.numeroNf} salva como PENDENTE_XML (sem XML/API ativa — descarga liberada na doca).`
+        : fonteLabel === "BANCO_XML" || existingInDb?.status === "AGUARDANDO_INICIO"
+        ? `NF ${data.numeroNf} carregada do XML no banco (${data.itens?.length ?? 0} item(ns), ${data.quantidadeVolumesEsperada} vols).`
+        : `NF ${data.numeroNf} destrinchada com sucesso (${data.itens?.length ?? 0} item(ns), ${data.quantidadeVolumesEsperada} vols).`,
       key: (prev?.key ?? 0) + 1,
     }));
   };
 
-  const handleNfeDetected = async (rawCode: string) => {
+  const handleNfeDetected = async (
+    rawCode: string,
+    method: MetodoLeitura = "CAMERA"
+  ) => {
     setProcessingNfe(true);
     setScanFeedback(null);
     try {
       await runLaborIllusionSequence(NFE_READ_STEPS.length, setNfeStepIdx, 140);
-      const parsed = parseNfeAccessKey(rawCode, {
-        simulateLookupFailure,
-        defaultFallbackVolumes: 2,
+      const res = await consultNfeKey({
+        chaveAcesso: rawCode,
+        simulateFailure: simulateLookupFailure,
+        allowMockPreset: method === "TESTE_SIMULADO",
       });
 
-      if (!parsed.ok) {
+      if (!res.ok) {
         playErrorBuzz();
         setScanFeedback((prev) => ({
           type: "error",
-          text: parsed.error,
+          text: res.error,
           key: (prev?.key ?? 0) + 1,
         }));
         return;
       }
-      registerParsedNf(parsed.data);
+      registerParsedNf(res.data, res.fonte);
     } finally {
       setProcessingNfe(false);
     }
   };
 
   const handleXmlUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
+    const fileList = e.target.files ? Array.from(e.target.files) : [];
     e.target.value = "";
-    if (!file) return;
+    if (fileList.length === 0) return;
 
     setProcessingNfe(true);
     setScanFeedback(null);
     try {
-      await runLaborIllusionSequence(NFE_READ_STEPS.length, setNfeStepIdx, 130);
-      const xmlText = await file.text();
-      const parsed = parseNFeXml(xmlText);
-      if (!parsed.ok) {
+      await runLaborIllusionSequence(NFE_READ_STEPS.length, setNfeStepIdx, 120);
+
+      const importRes = await importXmlFiles(fileList);
+      let addedToSession = 0;
+
+      for (const parsedNf of importRes.parsedNfs) {
+        const existingInDb = state.notasFiscais.find(
+          (n) => n.chaveAcesso === parsedNf.chaveAcesso && n.ativo
+        );
+        if (
+          (!existingInDb || existingInDb.status === "AGUARDANDO_INICIO") &&
+          !scannedNfs.some((s) => s.chaveAcesso === parsedNf.chaveAcesso)
+        ) {
+          setScannedNfs((prev) => [parsedNf, ...prev]);
+          addedToSession++;
+        }
+      }
+
+      if (importRes.parsedNfs.length === 0 && fileList[0]) {
+        const fallbackLocal = parseNFeXml(await fileList[0].text(), {
+          companyCnpj: state.empresaConfig.cnpj,
+        });
+        if (!fallbackLocal.ok) {
+          playErrorBuzz();
+          setScanFeedback((prev) => ({
+            type: "error",
+            text: importRes.errors[0] || fallbackLocal.error,
+            key: (prev?.key ?? 0) + 1,
+          }));
+          return;
+        }
+      }
+
+      if (importRes.errors.length > 0 && importRes.parsedNfs.length === 0) {
         playErrorBuzz();
         setScanFeedback((prev) => ({
           type: "error",
-          text: parsed.error,
+          text: importRes.errors.join(" | "),
           key: (prev?.key ?? 0) + 1,
         }));
         return;
       }
-      registerParsedNf(parsed.data);
+
+      playSuccessBeep();
+      setScanFeedback((prev) => ({
+        type: "success",
+        text: `${importRes.parsedNfs.length} XML(s) lido(s): ${addedToSession} adicionado(s) ao caminhão, ${importRes.updatedAndCrossedCount} nota(s) existente(s) atualizada(s) (${importRes.crossedItemsTotal} cruzamento(s)).${
+          importRes.errors.length > 0
+            ? ` Erros: ${importRes.errors.join("; ")}`
+            : ""
+        }`,
+        key: (prev?.key ?? 0) + 1,
+      }));
     } finally {
       setProcessingNfe(false);
     }
@@ -428,12 +486,13 @@ export default function NovaEntradaPage() {
                 className="inline-flex items-center gap-1.5 rounded-lg border border-[#0095EB]/30 bg-[#E6F4FD] px-3 py-1.5 text-xs font-bold text-[#007AC2] hover:bg-[#0095EB] hover:text-white transition"
               >
                 <FileCode2 className="h-3.5 w-3.5" />
-                <span>Importar XML NF-e</span>
+                <span>Importar XML da NF-e (.xml)</span>
               </TactileButton>
               <input
                 ref={xmlInputRef}
                 type="file"
                 accept=".xml,text/xml,application/xml"
+                multiple
                 className="hidden"
                 onChange={(e) => void handleXmlUpload(e)}
               />
@@ -445,7 +504,7 @@ export default function NovaEntradaPage() {
             subtitle="Captura automática via câmera traseira sem digitação manual"
             mode="NFE_44"
             disabled={processingNfe}
-            onDetected={(code) => void handleNfeDetected(code)}
+            onDetected={(code, method) => void handleNfeDetected(code, method)}
             simulatedOptions={simulatedNfeOptions}
           />
 
@@ -512,15 +571,37 @@ export default function NovaEntradaPage() {
                       </span>
                       <span
                         className={`rounded-md px-2 py-0.5 text-[11px] font-semibold ${
-                          nf.origemDados === "PENDENTE_CONSULTA"
+                          nf.origemDados === "PENDENTE_XML" ||
+                          nf.origemDados === "PENDENTE_CONSULTA" ||
+                          nf.statusConsulta === "PENDENTE_XML"
                             ? "bg-[#FEF3C7] text-[#92400E]"
                             : "bg-[#D1FAE5] text-[#065F46]"
                         }`}
                       >
-                        {nf.origemDados === "PENDENTE_CONSULTA"
-                          ? "Pendente de consulta"
+                        {nf.origemDados === "PENDENTE_XML" ||
+                        nf.origemDados === "PENDENTE_CONSULTA" ||
+                        nf.statusConsulta === "PENDENTE_XML"
+                          ? "PENDENTE_XML"
+                          : nf.origemDados === "XML_UPLOAD"
+                          ? `XML (${nf.itens?.length ?? 0} itens)`
+                          : nf.origemDados === "EXTERNAL_API"
+                          ? `API SEFAZ (${nf.itens?.length ?? 0} itens)`
                           : "Dados destrinchados"}
                       </span>
+                      {nf.dsTransportesConstaNaNota !== null &&
+                        nf.dsTransportesConstaNaNota !== undefined && (
+                          <span
+                            className={`rounded-md px-2 py-0.5 text-[10px] font-bold ${
+                              nf.dsTransportesConstaNaNota
+                                ? "bg-[#E6F4FD] text-[#007AC2]"
+                                : "bg-slate-200 text-slate-700"
+                            }`}
+                          >
+                            {nf.dsTransportesConstaNaNota
+                              ? "Transp. DS OK"
+                              : `Transp: ${nf.transportadoraNome || "Outra"}`}
+                          </span>
+                        )}
                     </div>
 
                     <div className="flex items-center gap-2">

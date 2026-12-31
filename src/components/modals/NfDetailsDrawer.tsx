@@ -31,6 +31,7 @@ import {
 import { matchesPostelSearch } from "@/lib/postel";
 import type {
   Bipagem,
+  NfItem,
   NotaFiscal,
   RegistroEnviado,
   SessaoConferencia,
@@ -56,6 +57,7 @@ export function buildVolumeSearchText(
 interface NfDetailsDrawerProps {
   nf: NotaFiscal | null;
   volumes: VolumeNF[];
+  nfItens?: NfItem[];
   entradaSessao?: SessaoConferencia | null;
   saidaSessao?: SessaoConferencia | null;
   bipagens?: Bipagem[];
@@ -70,6 +72,7 @@ interface NfDetailsDrawerProps {
 export function NfDetailsDrawer({
   nf,
   volumes,
+  nfItens = [],
   entradaSessao,
   saidaSessao,
   bipagens = [],
@@ -695,6 +698,44 @@ export function NfDetailsDrawer({
                   </div>
                 )}
               </section>
+
+              {nfItens.length > 0 && (
+                <section className="space-y-2.5">
+                  <div className="flex items-center justify-between">
+                    <h4 className="text-xs font-bold uppercase tracking-wider text-[#0B1C26]">
+                      Produtos da NF — XML / API ({nfItens.length} item(ns))
+                    </h4>
+                  </div>
+                  <div className="rounded-xl border border-[#E2E8F0] bg-white divide-y divide-slate-100">
+                    {nfItens.map((it) => (
+                      <div
+                        key={it.id}
+                        className="p-3 flex flex-wrap items-center justify-between gap-2 text-xs"
+                      >
+                        <div className="space-y-0.5">
+                          <p className="font-bold text-[#0B1C26]">{it.xProd}</p>
+                          <p className="font-mono text-[11px] text-[#64748B]">
+                            Cód: {it.cProd} • EAN: {it.cEan} •{" "}
+                            {it.qConferida}/{it.qCom} {it.uCom}
+                            {it.confirmadoManual ? " • Confirmação manual" : ""}
+                          </p>
+                        </div>
+                        <span
+                          className={`rounded-full px-2.5 py-0.5 text-[10px] font-bold ${
+                            it.status === "CONFERIDO"
+                              ? "bg-[#D1FAE5] text-[#065F46]"
+                              : it.status === "DIVERGENTE"
+                              ? "bg-[#FEE2E2] text-[#991B1B]"
+                              : "bg-slate-100 text-[#64748B]"
+                          }`}
+                        >
+                          {it.status}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                </section>
+              )}
             </div>
 
             {/* Rodapé fixo de ações rápidas */}

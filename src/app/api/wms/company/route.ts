@@ -1,4 +1,5 @@
 import { NextResponse } from "next/server";
+import { getNfeServerIntegrationStatus } from "@/lib/nfe/nf-data-provider";
 import { hasAnyAdminPermission } from "@/lib/security/permissions";
 import { empresaConfigSchema } from "@/lib/security/validation";
 import { ensureSupabaseApiContext } from "@/lib/supabase/api-helpers";
@@ -33,6 +34,7 @@ export async function GET(request: Request) {
     empresaConfig: mapEmpresaConfigRow(
       (data ?? null) as Record<string, unknown> | null
     ),
+    nfeIntegrationStatus: getNfeServerIntegrationStatus(),
   });
 }
 

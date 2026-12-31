@@ -20,6 +20,7 @@ import {
 } from "@/lib/security/permissions";
 import { createWmsBrowserClient } from "@/lib/supabase/client";
 import { DEFAULT_EMPRESA_CONFIG } from "@/lib/supabase/mappers";
+import { validarChaveNFe } from "@/lib/nfe/nf-data-provider";
 import {
   addAuxiliaryToSession,
   authenticateUser,
@@ -29,6 +30,7 @@ import {
   createOutboundSession,
   createPendingNFVolumesForUnknownBarcode,
   finalizeEntrySession,
+  importXmlNfeBatchState,
   processAtomicScan,
   removeCargaItemWithAdminAuth,
   reopenEntrySession as reopenEntrySessionEngine,
@@ -64,6 +66,7 @@ const EMPTY_WMS_STATE: WmsStoreState = {
   usuarios: [],
   sessoes: [],
   notasFiscais: [],
+  nfItens: [],
   volumes: [],
   bipagens: [],
   conferenciaCargaItens: [],
@@ -209,6 +212,26 @@ interface WmsContextValue {
     adminEmail?: string;
     adminPassword?: string;
   }) => Promise<{ ok: boolean; message?: string }>;
+  confirmNfItemManually: (
+    sessaoId: string,
+    itemId: string
+  ) => Promise<ScanResult>;
+  consultNfeKey: (params: {
+    chaveAcesso: string;
+    simulateFailure?: boolean;
+    allowMockPreset?: boolean;
+  }) => Promise<
+    | { ok: true; data: NFeParsedData; fonte: string }
+    | { ok: false; error: string }
+  >;
+  importXmlFiles: (files: File[]) => Promise<{
+    ok: boolean;
+    createdCount: number;
+    updatedAndCrossedCount: number;
+    crossedItemsTotal: number;
+    parsedNfs: NFeParsedData[];
+    errors: string[];
+  }>;
 }
 
 const WmsContext = createContext<WmsContextValue | null>(null);
@@ -331,6 +354,7 @@ export function WmsProvider({ children }: { children: React.ReactNode }) {
             loadedState = {
               ...parsed,
               empresaConfig: parsed.empresaConfig ?? DEFAULT_EMPRESA_CONFIG,
+              nfItens: Array.isArray(parsed.nfItens) ? parsed.nfItens : [],
               conferenciaCargaItens: Array.isArray(parsed.conferenciaCargaItens)
                 ? parsed.conferenciaCargaItens
                 : [],
@@ -1242,6 +1266,253 @@ export function WmsProvider({ children }: { children: React.ReactNode }) {
     [dataMode, currentUser, state, persistAndBroadcast, refreshSupabaseState]
   );
 
+  const confirmNfItemManually = useCallback(
+    async (sessaoId: string, itemId: string): Promise<ScanResult> => {
+      if (!currentUser) {
+        return {
+          ok: false,
+          code: "UNAUTHORIZED",
+          message: "Sessão expirada ou usuário inativo.",
+        };
+      }
+
+      if (dataMode === "supabase") {
+        const { data } = await callApiJson<
+          ScanResult & {
+            meta?: {
+              nfId?: string;
+              numeroNf?: string;
+              conferenteCodigo?: string;
+            };
+          }
+        >("/api/wms/scan", {
+          sessaoId,
+          itemId,
+          confirmacaoManual: true,
+          metodoLeitura: "CAMERA",
+        });
+
+        await refreshSupabaseState();
+
+        return {
+          ok: Boolean(data.ok),
+          code: data.code || (data.ok ? "SCANNED" : "INVALID_STATE"),
+          scanKind: "ITEM_PRODUTO",
+          message: data.message || "Falha na confirmação manual.",
+          nfCompleta: data.nfCompleta,
+          bipagem: data.ok
+            ? ({
+                conferenteCodigo:
+                  currentUser.codigoPessoal ||
+                  data.meta?.conferenteCodigo ||
+                  "ADM",
+              } as ScanResult["bipagem"])
+            : undefined,
+        };
+      }
+
+      const { result, nextState } = processAtomicScan(state, currentUser, {
+        sessaoId,
+        itemId,
+        confirmacaoManual: true,
+        metodoLeitura: "CAMERA",
+      });
+      persistAndBroadcast(nextState);
+      return result;
+    },
+    [dataMode, currentUser, state, persistAndBroadcast, refreshSupabaseState]
+  );
+
+  const consultNfeKey = useCallback(
+    async (params: {
+      chaveAcesso: string;
+      simulateFailure?: boolean;
+      allowMockPreset?: boolean;
+    }) => {
+      const check = validarChaveNFe(params.chaveAcesso);
+      if (!check.valid) {
+        return { ok: false as const, error: check.error };
+      }
+
+      if (dataMode !== "supabase") {
+        const existingNf = state.notasFiscais.find(
+          (n) => n.chaveAcesso === check.chaveLimpa && n.ativo
+        );
+        if (
+          existingNf &&
+          existingNf.origemDados !== "PENDENTE_XML" &&
+          existingNf.origemDados !== "PENDENTE_CONSULTA" &&
+          existingNf.statusConsulta !== "PENDENTE_XML"
+        ) {
+          const nfItems = state.nfItens.filter(
+            (i) => i.nfId === existingNf.id && i.ativo
+          );
+          const nfVols = state.volumes.filter(
+            (v) => v.notaFiscalId === existingNf.id && v.ativo
+          );
+          return {
+            ok: true as const,
+            fonte: "BANCO_XML",
+            data: {
+              chaveAcesso: existingNf.chaveAcesso,
+              validaDigito: true,
+              ufEmitente: existingNf.ufEmitente,
+              aammEmissao: existingNf.aammEmissao,
+              emitenteCnpj: existingNf.emitenteCnpj,
+              modelo: check.modelo,
+              serie: existingNf.serie,
+              numeroNf: existingNf.numeroNf,
+              dataEmissao: existingNf.dataEmissao ?? null,
+              emitenteRazaoSocial: existingNf.emitenteRazaoSocial,
+              emitenteNomeFantasia: existingNf.emitenteNomeFantasia ?? null,
+              destinatarioNome: existingNf.destinatarioNome,
+              destinatarioDocumento: existingNf.destinatarioDocumento,
+              destinatarioCidade: existingNf.destinatarioCidade,
+              destinatarioUf: existingNf.destinatarioUf,
+              quantidadeVolumesEsperada: existingNf.quantidadeVolumesEsperada,
+              codigosVolumes: nfVols.map((v) => v.codigoBarras),
+              transportadoraCnpj: existingNf.transportadoraCnpj ?? null,
+              transportadoraNome: existingNf.transportadoraNome ?? null,
+              dsTransportesConstaNaNota:
+                existingNf.dsTransportesConstaNaNota ?? null,
+              itens: nfItems.map((i) => ({
+                cProd: i.cProd,
+                cEan: i.cEan,
+                cEanTrib: i.cEanTrib,
+                xProd: i.xProd,
+                uCom: i.uCom,
+                qCom: i.qCom,
+              })),
+              origemDados: existingNf.origemDados,
+              statusConsulta: existingNf.statusConsulta ?? "COMPLETA",
+              nfExistenteId: existingNf.id,
+            } satisfies NFeParsedData,
+          };
+        }
+      }
+
+      const { status: httpStatus, data } = await callApiJson<{
+        ok: boolean;
+        fonte?: string;
+        data?: NFeParsedData;
+        error?: string;
+      }>("/api/nfe/consultar", params);
+
+      if (httpStatus >= 400 || !data.ok || !data.data) {
+        return {
+          ok: false as const,
+          error: data.error || "Não foi possível consultar a NF-e.",
+        };
+      }
+
+      if (dataMode === "supabase") {
+        await refreshSupabaseState();
+      }
+
+      return {
+        ok: true as const,
+        fonte: data.fonte || "PENDENTE_XML",
+        data: data.data,
+      };
+    },
+    [dataMode, state.notasFiscais, state.nfItens, state.volumes, refreshSupabaseState]
+  );
+
+  const importXmlFiles = useCallback(
+    async (files: File[]) => {
+      if (!currentUser) {
+        return {
+          ok: false,
+          createdCount: 0,
+          updatedAndCrossedCount: 0,
+          crossedItemsTotal: 0,
+          parsedNfs: [],
+          errors: ["Usuário não autenticado."],
+        };
+      }
+
+      const fd = new FormData();
+      if (state.empresaConfig.cnpj) {
+        fd.append("companyCnpj", state.empresaConfig.cnpj);
+      }
+      for (const f of files) {
+        fd.append("files", f);
+      }
+
+      const res = await fetch("/api/nfe/import-xml", {
+        method: "POST",
+        body: fd,
+      });
+
+      const json = (await res.json()) as {
+        ok: boolean;
+        message?: string;
+        results?: Array<{
+          fileName: string;
+          ok: boolean;
+          action?: string;
+          crossedItemsCount?: number;
+          data?: NFeParsedData;
+          error?: string;
+        }>;
+      };
+
+      const itemResults = json.results ?? [];
+      const errors = itemResults
+        .filter((r) => !r.ok)
+        .map((r) => `${r.fileName}: ${r.error || "XML inválido."}`);
+      if (json.message && errors.length === 0 && !json.ok) {
+        errors.push(json.message);
+      }
+
+      const parsedNfs = itemResults
+        .filter((r): r is typeof r & { data: NFeParsedData } =>
+          Boolean(r.ok && r.data)
+        )
+        .map((r) => r.data);
+
+      if (dataMode === "supabase") {
+        await refreshSupabaseState();
+        return {
+          ok: parsedNfs.length > 0,
+          createdCount: itemResults.filter((r) => r.action === "CREATED").length,
+          updatedAndCrossedCount: itemResults.filter(
+            (r) => r.action === "UPDATED_CROSS_MATCHED"
+          ).length,
+          crossedItemsTotal: itemResults.reduce(
+            (acc, r) => acc + (r.crossedItemsCount ?? 0),
+            0
+          ),
+          parsedNfs,
+          errors,
+        };
+      }
+
+      if (parsedNfs.length > 0) {
+        const batch = importXmlNfeBatchState(state, currentUser, parsedNfs);
+        persistAndBroadcast(batch.nextState);
+        return {
+          ok: true,
+          createdCount: batch.createdCount,
+          updatedAndCrossedCount: batch.updatedAndCrossedCount,
+          crossedItemsTotal: batch.crossedItemsTotal,
+          parsedNfs,
+          errors,
+        };
+      }
+
+      return {
+        ok: false,
+        createdCount: 0,
+        updatedAndCrossedCount: 0,
+        crossedItemsTotal: 0,
+        parsedNfs: [],
+        errors,
+      };
+    },
+    [currentUser, dataMode, state, persistAndBroadcast, refreshSupabaseState]
+  );
+
   const value: WmsContextValue = useMemo(
     () => ({
       ready,
@@ -1275,6 +1546,9 @@ export function WmsProvider({ children }: { children: React.ReactNode }) {
       updateEmpresaConfig,
       reopenEntrySession,
       removeCargaItemWithAdm,
+      confirmNfItemManually,
+      consultNfeKey,
+      importXmlFiles,
     }),
     [
       ready,
@@ -1307,6 +1581,9 @@ export function WmsProvider({ children }: { children: React.ReactNode }) {
       updateEmpresaConfig,
       reopenEntrySession,
       removeCargaItemWithAdm,
+      confirmNfItemManually,
+      consultNfeKey,
+      importXmlFiles,
     ]
   );
 

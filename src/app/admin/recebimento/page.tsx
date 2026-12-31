@@ -1,21 +1,51 @@
 "use client";
 
-import React, { useMemo, useState } from "react";
+import React, { useMemo, useRef, useState } from "react";
 import {
   AlertTriangle,
   ArchiveRestore,
   CheckCircle2,
+  FileCode2,
   MapPin,
+  Package,
   RefreshCw,
 } from "lucide-react";
 import { AppShell } from "@/components/layout/AppShell";
 import { useWms } from "@/components/providers/WmsProvider";
 import { NfStatusBadge } from "@/components/ui/StatusBadge";
+import {
+  LaborIllusionProgress,
+  runLaborIllusionSequence,
+} from "@/components/ux/LaborIllusionProgress";
 import { TactileButton } from "@/components/ux/TactileButton";
 import { formatDateTimeBR, formatPlate } from "@/lib/nfe-parser";
 
+const XML_IMPORT_STEPS = [
+  "Lendo XML(s) com fast-xml-parser...",
+  "Validando chaves 44 dígitos (Módulo 11)...",
+  "Cruzando com NFs Pendente XML & bipagens já realizadas...",
+  "Produtos e notas salvos no banco!",
+];
+
 export default function RecebimentoAdminPage() {
-  const { state, saveAdminReceivingAndDeadline, retryPendingNfLookup } = useWms();
+  const {
+    state,
+    saveAdminReceivingAndDeadline,
+    retryPendingNfLookup,
+    importXmlFiles,
+  } = useWms();
+  const xmlInputRef = useRef<HTMLInputElement | null>(null);
+  const [importingXml, setImportingXml] = useState(false);
+  const [importStepIdx, setImportStepIdx] = useState(0);
+  const [importErrors, setImportErrors] = useState<string[]>([]);
+
+  const preRegisteredXmlNfs = useMemo(
+    () =>
+      state.notasFiscais.filter(
+        (n) => n.ativo && n.status === "AGUARDANDO_INICIO"
+      ),
+    [state.notasFiscais]
+  );
 
   const pendingNfs = useMemo(
     () =>
@@ -52,18 +82,156 @@ export default function RecebimentoAdminPage() {
     setInputs((prev) => ({ ...prev, [id]: { ...curr, ...patch } }));
   };
 
+  const handleXmlUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const fileList = e.target.files ? Array.from(e.target.files) : [];
+    e.target.value = "";
+    if (fileList.length === 0) return;
+
+    setImportingXml(true);
+    setImportErrors([]);
+    setFeedback(null);
+    try {
+      await runLaborIllusionSequence(
+        XML_IMPORT_STEPS.length,
+        setImportStepIdx,
+        110
+      );
+      const res = await importXmlFiles(fileList);
+      setImportErrors(res.errors);
+      if (res.ok) {
+        setFeedback(
+          `Importação XML concluída: ${res.createdCount} pré-cadastrada(s), ${res.updatedAndCrossedCount} vinculada(s) a notas existentes (${res.crossedItemsTotal} cruzamento(s) automático(s)).`
+        );
+      } else if (res.errors.length === 0) {
+        setImportErrors(["Nenhum arquivo XML válido foi processado."]);
+      }
+    } finally {
+      setImportingXml(false);
+    }
+  };
+
   return (
     <AppShell
       requiredArea="ADMIN"
       requiredPermission="recebimentoPrazos"
       title="Recebimento Administrativo & Armazenagem"
-      subtitle="Confirmação física das NFs no escritório, cadastro de Rua/Box e Prazo de Entrega"
+      subtitle="Importação de XML da NF-e (.xml), confirmação física no escritório, Rua/Box e Prazo de Entrega"
     >
       <div className="space-y-4">
+        {importingXml && (
+          <LaborIllusionProgress
+            title="Processando XML da NF-e"
+            steps={XML_IMPORT_STEPS}
+            currentStepIndex={importStepIdx}
+          />
+        )}
+
         {feedback && (
           <div className="flex items-center gap-2 rounded-xl border border-[#10B981]/40 bg-[#D1FAE5] px-4 py-3 text-xs font-semibold text-[#065F46]">
             <CheckCircle2 className="h-4 w-4 text-[#10B981]" />
             <span>{feedback}</span>
+          </div>
+        )}
+
+        {importErrors.length > 0 && (
+          <div className="rounded-xl border border-[#EF4444]/40 bg-[#FEE2E2] px-4 py-3 text-xs text-[#991B1B] space-y-1">
+            {importErrors.map((err, i) => (
+              <p key={i} className="font-semibold">
+                • {err}
+              </p>
+            ))}
+          </div>
+        )}
+
+        {/* Bloco Importador XML Híbrido Gratuito */}
+        <div className="rounded-2xl border border-[#0095EB]/30 bg-white p-5 shadow-2xs flex flex-wrap items-center justify-between gap-4">
+          <div className="space-y-1">
+            <div className="flex items-center gap-2">
+              <FileCode2 className="h-5 w-5 text-[#0095EB]" />
+              <h2 className="text-sm font-bold text-[#0B1C26]">
+                Modelo 1 (Ativo & Gratuito): Importar XML da NF-e (.xml)
+              </h2>
+            </div>
+            <p className="text-xs text-[#64748B]">
+              Envie 1 ou vários arquivos <code className="font-mono">.xml</code>{" "}
+              para extrair produtos (<code className="font-mono">nf_itens</code>),
+              emitente, destinatário e cruzar automaticamente com notas já
+              bipadas como <code className="font-mono">PENDENTE_XML</code>.
+            </p>
+          </div>
+
+          <div>
+            <input
+              ref={xmlInputRef}
+              type="file"
+              accept=".xml,text/xml,application/xml"
+              multiple
+              className="hidden"
+              onChange={(e) => void handleXmlUpload(e)}
+            />
+            <TactileButton
+              type="button"
+              disabled={importingXml}
+              onClick={() => xmlInputRef.current?.click()}
+              className="inline-flex h-11 items-center gap-2 rounded-xl bg-[#0095EB] px-4 text-xs font-bold text-white shadow hover:bg-[#007AC2] disabled:opacity-50"
+            >
+              <FileCode2 className="h-4 w-4" />
+              <span>Importar XML da NF-e (.xml)</span>
+            </TactileButton>
+          </div>
+        </div>
+
+        {preRegisteredXmlNfs.length > 0 && (
+          <div className="rounded-2xl border border-[#E2E8F0] bg-white p-5 shadow-2xs space-y-3">
+            <div className="flex items-center gap-2">
+              <Package className="h-4 w-4 text-[#0095EB]" />
+              <h3 className="text-sm font-bold text-[#0B1C26]">
+                NFs Pré-Cadastradas via XML — Aguardando Chegada no Galpão (
+                {preRegisteredXmlNfs.length})
+              </h3>
+            </div>
+            <div className="grid gap-2.5 sm:grid-cols-2">
+              {preRegisteredXmlNfs.map((nf) => {
+                const itemsCount = state.nfItens.filter(
+                  (i) => i.nfId === nf.id && i.ativo
+                ).length;
+                return (
+                  <div
+                    key={nf.id}
+                    className="rounded-xl border border-[#E2E8F0] bg-[#F4F7F9] p-3 text-xs space-y-1"
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="font-mono font-bold text-[#0B1C26]">
+                        NF {nf.numeroNf}
+                      </span>
+                      <div className="flex items-center gap-1.5">
+                        <span className="rounded bg-[#D1FAE5] px-2 py-0.5 text-[10px] font-bold text-[#065F46]">
+                          XML • {itemsCount} item(ns)
+                        </span>
+                        {nf.dsTransportesConstaNaNota !== null &&
+                          nf.dsTransportesConstaNaNota !== undefined && (
+                            <span
+                              className={`rounded px-2 py-0.5 text-[10px] font-bold ${
+                                nf.dsTransportesConstaNaNota
+                                  ? "bg-[#E6F4FD] text-[#007AC2]"
+                                  : "bg-[#FEF3C7] text-[#92400E]"
+                              }`}
+                            >
+                              {nf.dsTransportesConstaNaNota
+                                ? "Transp. DS OK"
+                                : "Outra Transp."}
+                            </span>
+                          )}
+                      </div>
+                    </div>
+                    <p className="text-[#0B1C26] font-medium">
+                      {nf.emitenteNomeFantasia || nf.emitenteRazaoSocial} →{" "}
+                      {nf.destinatarioCidade}/{nf.destinatarioUf}
+                    </p>
+                  </div>
+                );
+              })}
+            </div>
           </div>
         )}
 
@@ -104,22 +272,29 @@ export default function RecebimentoAdminPage() {
                             NF {nf.numeroNf}
                           </span>
                           <NfStatusBadge status={nf.status} />
-                          {nf.origemDados === "PENDENTE_CONSULTA" && (
-                            <TactileButton
-                              type="button"
-                              onClick={async () => {
-                                const r = await retryPendingNfLookup(nf.id);
-                                if (r.ok) {
-                                  setFeedback(
-                                    `NF ${nf.numeroNf} atualizada pela reconsulta externa.`
-                                  );
-                                }
-                              }}
-                              className="inline-flex items-center gap-1 rounded-md bg-[#FEF3C7] px-2 py-0.5 text-[11px] font-semibold text-[#92400E]"
-                            >
-                              <RefreshCw className="h-3 w-3" />
-                              <span>Reconsultar Dados NF-e</span>
-                            </TactileButton>
+                          {(nf.origemDados === "PENDENTE_CONSULTA" ||
+                            nf.origemDados === "PENDENTE_XML" ||
+                            nf.statusConsulta === "PENDENTE_XML") && (
+                            <>
+                              <span className="rounded-md bg-[#FEF3C7] px-2 py-0.5 text-[11px] font-bold text-[#92400E]">
+                                PENDENTE_XML
+                              </span>
+                              <TactileButton
+                                type="button"
+                                onClick={async () => {
+                                  const r = await retryPendingNfLookup(nf.id);
+                                  if (r.ok) {
+                                    setFeedback(
+                                      `NF ${nf.numeroNf} atualizada pela reconsulta.`
+                                    );
+                                  }
+                                }}
+                                className="inline-flex items-center gap-1 rounded-md bg-[#E6F4FD] px-2 py-0.5 text-[11px] font-semibold text-[#007AC2]"
+                              >
+                                <RefreshCw className="h-3 w-3" />
+                                <span>Reconsultar Dados NF-e</span>
+                              </TactileButton>
+                            </>
                           )}
                         </div>
                         <p className="mt-1 text-xs font-semibold text-[#0B1C26]">

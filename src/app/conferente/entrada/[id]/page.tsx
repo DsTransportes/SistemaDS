@@ -58,6 +58,7 @@ export default function BipagemEntradaPage() {
     currentUser,
     addAuxiliary,
     scanBarcode,
+    confirmNfItemManually,
     attachUnknownBarcodeToPendingNf,
     finishEntrySession,
     reopenEntrySession,
@@ -73,6 +74,10 @@ export default function BipagemEntradaPage() {
     const nfIds = new Set(sessionNfs.map((n) => n.id));
     return state.volumes.filter((v) => nfIds.has(v.notaFiscalId));
   }, [state.volumes, sessionNfs]);
+  const sessionNfItens = useMemo(() => {
+    const nfIds = new Set(sessionNfs.map((n) => n.id));
+    return state.nfItens.filter((it) => it.ativo && nfIds.has(it.nfId));
+  }, [state.nfItens, sessionNfs]);
   const sessionCargaItems = useMemo(
     () =>
       state.conferenciaCargaItens.filter((c) => c.sessaoId === params.id),
@@ -109,16 +114,32 @@ export default function BipagemEntradaPage() {
     useState<ConferenciaCargaItem | null>(null);
 
   const simulatedOptions: SimulatedBarcodeOption[] = useMemo(() => {
+    const pendingItems = sessionNfItens.filter(
+      (it) => it.qConferida < it.qCom && it.cEan !== "SEM GTIN"
+    );
     const pendingVols = sessionVolumes.filter((v) => !v.conferidoEntrada);
     const scannedVols = sessionVolumes.filter((v) => v.conferidoEntrada);
-    const opts: SimulatedBarcodeOption[] = pendingVols.slice(0, 6).map((v) => {
+
+    const opts: SimulatedBarcodeOption[] = pendingItems
+      .slice(0, 4)
+      .map((it) => {
+        const nf = sessionNfs.find((n) => n.id === it.nfId);
+        return {
+          label: `Bipar Produto ${it.xProd.slice(0, 26)} (NF ${nf?.numeroNf})`,
+          code: it.cEan,
+          badge: `${it.qConferida}/${it.qCom}`,
+        };
+      });
+
+    for (const v of pendingVols.slice(0, 5)) {
       const nf = sessionNfs.find((n) => n.id === v.notaFiscalId);
-      return {
+      opts.push({
         label: `Bipar NF ${nf?.numeroNf} (${v.numeroSequencial}/${nf?.quantidadeVolumesEsperada})`,
         code: v.codigoBarras,
         badge: v.codigoBarras,
-      };
-    });
+      });
+    }
+
     if (scannedVols[0]) {
       opts.push({
         label: "Testar Duplicidade (já bipado)",
@@ -128,13 +149,13 @@ export default function BipagemEntradaPage() {
       });
     }
     opts.push({
-      label: "Etiqueta de outro caminhão",
-      code: "DS-999999-01",
+      label: "Etiqueta / EAN fora desta NF",
+      code: "7899999999999",
       badge: "Inválido",
       tone: "warning",
     });
     return opts;
-  }, [sessionVolumes, sessionNfs]);
+  }, [sessionNfItens, sessionVolumes, sessionNfs]);
 
   const handleScan = async (code: string, method: MetodoLeitura) => {
     if (!sessao) return;
@@ -153,8 +174,12 @@ export default function BipagemEntradaPage() {
 
       const isReopened = (sessao.reabertaCount ?? 0) > 0;
       const candidateNf =
-        sessionNfs.find((n) => n.origemDados === "PENDENTE_CONSULTA") ||
-        (isReopened ? sessionNfs[0] : undefined);
+        sessionNfs.find(
+          (n) =>
+            n.origemDados === "PENDENTE_CONSULTA" ||
+            n.origemDados === "PENDENTE_XML" ||
+            n.statusConsulta === "PENDENTE_XML"
+        ) || (isReopened ? sessionNfs[0] : undefined);
       if (res.code === "VOLUME_NOT_IN_SESSION" && candidateNf) {
         setPendingBarcodePrompt({ code, targetNfId: candidateNf.id });
       }
@@ -174,6 +199,38 @@ export default function BipagemEntradaPage() {
       setLastBanner((prev) => ({
         tone: "success",
         title: `Bipagem Confirmada • ${res.bipagem?.conferenteCodigo}`,
+        detail: res.message,
+        key: (prev?.key ?? 0) + 1,
+      }));
+    }
+  };
+
+  const handleManualItemConfirm = async (itemId: string) => {
+    if (!sessao || isFinished) return;
+    const res = await confirmNfItemManually(sessao.id, itemId);
+    if (!res.ok) {
+      playErrorBuzz();
+      setLastBanner((prev) => ({
+        tone: "danger",
+        title: "Falha na Confirmação Manual",
+        detail: res.message,
+        key: (prev?.key ?? 0) + 1,
+      }));
+      return;
+    }
+    if (res.nfCompleta) {
+      playNfCompleteChime();
+      setLastBanner((prev) => ({
+        tone: "complete",
+        title: `NF ${res.notaFiscal?.numeroNf} 100% CONFERIDA!`,
+        detail: res.message,
+        key: (prev?.key ?? 0) + 1,
+      }));
+    } else {
+      playSuccessBeep();
+      setLastBanner((prev) => ({
+        tone: "success",
+        title: `Confirmação Manual • ${res.bipagem?.conferenteCodigo}`,
         detail: res.message,
         key: (prev?.key ?? 0) + 1,
       }));
@@ -464,7 +521,9 @@ export default function BipagemEntradaPage() {
                   .filter(
                     (n) =>
                       (sessao.reabertaCount ?? 0) > 0 ||
-                      n.origemDados === "PENDENTE_CONSULTA"
+                      n.origemDados === "PENDENTE_CONSULTA" ||
+                      n.origemDados === "PENDENTE_XML" ||
+                      n.statusConsulta === "PENDENTE_XML"
                   )
                   .map((n) => (
                     <option key={n.id} value={n.id}>
@@ -520,8 +579,20 @@ export default function BipagemEntradaPage() {
 
           <div className="space-y-3">
             {sessionNfs.map((nf) => {
+              const nfVols = sessionVolumes.filter(
+                (v) => v.notaFiscalId === nf.id
+              );
+              const nfItems = sessionNfItens.filter((it) => it.nfId === nf.id);
+              const totalItemsQtd = nfItems.reduce((a, b) => a + b.qCom, 0);
+              const doneItemsQtd = nfItems.reduce(
+                (a, b) => a + Math.min(b.qCom, b.qConferida),
+                0
+              );
+
               const pct =
-                nf.quantidadeVolumesEsperada > 0
+                nfItems.length > 0 && totalItemsQtd > 0
+                  ? Math.min(100, Math.round((doneItemsQtd / totalItemsQtd) * 100))
+                  : nf.quantidadeVolumesEsperada > 0
                   ? Math.min(
                       100,
                       Math.round(
@@ -531,9 +602,6 @@ export default function BipagemEntradaPage() {
                       )
                     )
                   : 0;
-              const nfVols = sessionVolumes.filter(
-                (v) => v.notaFiscalId === nf.id
-              );
 
               return (
                 <div
@@ -542,11 +610,18 @@ export default function BipagemEntradaPage() {
                 >
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <div>
-                      <div className="flex items-center gap-2">
+                      <div className="flex flex-wrap items-center gap-2">
                         <span className="font-mono text-sm font-bold text-[#0B1C26]">
                           NF {nf.numeroNf}
                         </span>
                         <NfStatusBadge status={nf.status} />
+                        {(nf.origemDados === "PENDENTE_XML" ||
+                          nf.origemDados === "PENDENTE_CONSULTA" ||
+                          nf.statusConsulta === "PENDENTE_XML") && (
+                          <span className="rounded bg-[#FEF3C7] px-2 py-0.5 text-[10px] font-bold text-[#92400E]">
+                            PENDENTE_XML
+                          </span>
+                        )}
                         {pct >= 100 && (
                           <AnimatedCheckSvg className="h-4 w-4 text-[#10B981]" />
                         )}
@@ -560,7 +635,13 @@ export default function BipagemEntradaPage() {
                     </div>
                     <div className="text-right font-mono text-sm font-extrabold text-[#0B1C26]">
                       {nf.quantidadeVolumesConferidaEntrada}/
-                      {nf.quantidadeVolumesEsperada}
+                      {nf.quantidadeVolumesEsperada} vols
+                      {nfItems.length > 0 && (
+                        <p className="text-[11px] font-bold text-[#007AC2]">
+                          {nfItems.filter((i) => i.status === "CONFERIDO").length}/
+                          {nfItems.length} produtos
+                        </p>
+                      )}
                     </div>
                   </div>
 
@@ -572,6 +653,102 @@ export default function BipagemEntradaPage() {
                       style={{ width: `${pct}%` }}
                     />
                   </div>
+
+                  {nfItems.length > 0 && (
+                    <div className="mt-3 rounded-xl border border-[#0095EB]/25 bg-white p-3 space-y-2">
+                      <div className="flex items-center justify-between text-[11px] font-bold uppercase tracking-wider text-[#007AC2]">
+                        <span>
+                          Produtos da NF (c_ean / Manual para SEM GTIN)
+                        </span>
+                        <span>
+                          {doneItemsQtd}/{totalItemsQtd} un.
+                        </span>
+                      </div>
+
+                      <div className="divide-y divide-slate-100">
+                        {nfItems.map((it) => {
+                          const isSemGtin =
+                            !it.cEan || it.cEan.toUpperCase() === "SEM GTIN";
+                          const isDone = it.status === "CONFERIDO";
+                          return (
+                            <div
+                              key={it.id}
+                              className="py-2 flex flex-wrap items-center justify-between gap-2 text-xs"
+                            >
+                              <div className="space-y-0.5 min-w-0 flex-1">
+                                <div className="flex flex-wrap items-center gap-1.5">
+                                  <span
+                                    className={`font-semibold ${
+                                      isDone
+                                        ? "text-[#065F46]"
+                                        : it.status === "DIVERGENTE"
+                                        ? "text-[#991B1B]"
+                                        : "text-[#0B1C26]"
+                                    }`}
+                                  >
+                                    {it.xProd}
+                                  </span>
+                                  <span
+                                    className={`rounded px-1.5 py-0.5 text-[10px] font-bold ${
+                                      isDone
+                                        ? "bg-[#D1FAE5] text-[#065F46]"
+                                        : it.status === "DIVERGENTE"
+                                        ? "bg-[#FEE2E2] text-[#991B1B]"
+                                        : "bg-slate-100 text-[#64748B]"
+                                    }`}
+                                  >
+                                    {it.status}
+                                  </span>
+                                  {it.confirmadoManual && (
+                                    <span className="rounded bg-[#E6F4FD] px-1.5 py-0.5 text-[10px] font-semibold text-[#007AC2]">
+                                      Confirmação manual
+                                    </span>
+                                  )}
+                                </div>
+                                <p className="font-mono text-[11px] text-[#64748B]">
+                                  Cód: {it.cProd} • EAN:{" "}
+                                  <strong
+                                    className={
+                                      isSemGtin
+                                        ? "text-[#F59E0B]"
+                                        : "text-[#0B1C26]"
+                                    }
+                                  >
+                                    {it.cEan}
+                                  </strong>{" "}
+                                  • Progresso:{" "}
+                                  <strong className="text-[#007AC2]">
+                                    {it.qConferida}/{it.qCom} {it.uCom}
+                                  </strong>
+                                  {it.conferidoPor
+                                    ? ` • ${it.conferidoPor}`
+                                    : ""}
+                                </p>
+                              </div>
+
+                              {!isFinished && !isDone && (
+                                <TactileButton
+                                  type="button"
+                                  onClick={() =>
+                                    void handleManualItemConfirm(it.id)
+                                  }
+                                  className={`shrink-0 rounded-lg px-2.5 py-1.5 text-[11px] font-bold transition ${
+                                    isSemGtin
+                                      ? "bg-[#FEF3C7] text-[#92400E] border border-[#F59E0B]/40 hover:bg-[#FDE68A]"
+                                      : "border border-[#E2E8F0] bg-[#F4F7F9] text-[#0B1C26] hover:bg-[#E6F4FD]"
+                                  }`}
+                                >
+                                  {isSemGtin
+                                    ? "Confirmar SEM GTIN"
+                                    : "Conf. Manual (Etq. Rasgada)"}
+                                </TactileButton>
+                              )}
+                            </div>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  )}
 
                   <div className="mt-2.5 flex flex-wrap gap-1.5">
                     {nfVols.map((v) => (

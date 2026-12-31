@@ -122,6 +122,10 @@ export default function EstoqueRastreioPage() {
         .filter((v) => v.notaFiscalId === nf.id)
         .map((v) => buildVolumeSearchText(v, nf.quantidadeVolumesEsperada))
         .join(" ");
+      const nfProdTexts = state.nfItens
+        .filter((it) => it.nfId === nf.id && it.ativo)
+        .map((it) => `${it.cProd} ${it.cEan} ${it.cEanTrib} ${it.xProd}`)
+        .join(" ");
 
       const sessaoSaida = nf.sessaoSaidaId
         ? state.sessoes.find((s) => s.id === nf.sessaoSaidaId)
@@ -145,12 +149,13 @@ export default function EstoqueRastreioPage() {
         sessaoSaida?.motoristaNome || "",
         sessaoSaida?.placaVeiculo || "",
         nfVolumes,
+        nfProdTexts,
       ].join(" ");
 
       // Lei de Postel na pesquisa global: ignora acentos, pontos, traços e barras
       return matchesPostelSearch(haystack, query);
     },
-    [state.volumes, state.sessoes, query, cityFilter, corFilter]
+    [state.volumes, state.nfItens, state.sessoes, query, cityFilter, corFilter]
   );
 
   const filteredActive = useMemo(() => {
@@ -674,6 +679,11 @@ export default function EstoqueRastreioPage() {
       <NfDetailsDrawer
         nf={selectedNf}
         volumes={selectedNfVolumes}
+        nfItens={
+          selectedNf
+            ? state.nfItens.filter((it) => it.nfId === selectedNf.id && it.ativo)
+            : []
+        }
         entradaSessao={selectedEntradaSessao}
         saidaSessao={selectedSaidaSessao}
         bipagens={state.bipagens}

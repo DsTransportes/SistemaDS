@@ -2,14 +2,21 @@ import { NextResponse } from "next/server";
 import { z } from "zod";
 import { checkRateLimit } from "@/lib/security/rate-limit";
 import { hasPermission } from "@/lib/security/permissions";
-import { bipagemSchema } from "@/lib/security/validation";
+import { bipagemBaseSchema } from "@/lib/security/validation";
 import { fetchScopedSupabaseContext } from "@/lib/supabase/queries";
 import { createWmsAdminClient } from "@/lib/supabase/server";
 import type { ScanResult } from "@/types/wms";
 
-const extendedScanSchema = bipagemSchema.extend({
-  attachPendingNfId: z.string().uuid().optional(),
-});
+const extendedScanSchema = bipagemBaseSchema
+  .extend({
+    attachPendingNfId: z.string().uuid().optional(),
+  })
+  .refine(
+    (v) =>
+      Boolean(v.confirmacaoManual && v.itemId) ||
+      Boolean(v.codigoBarras && v.codigoBarras.length >= 3),
+    "Informe um código de barras válido ou selecione o item para confirmação manual."
+  );
 
 export async function POST(request: Request) {
   const ip =
@@ -60,9 +67,84 @@ export async function POST(request: Request) {
     );
   }
 
-  const { sessaoId, codigoBarras, metodoLeitura, attachPendingNfId } =
-    parsed.data;
+  const {
+    sessaoId,
+    codigoBarras = "",
+    itemId,
+    confirmacaoManual,
+    metodoLeitura,
+    attachPendingNfId,
+  } = parsed.data;
   const barcodeClean = codigoBarras.trim().toUpperCase();
+
+  // Caso A: Confirmação manual de item da NF (SEM GTIN / etiqueta rasgada)
+  if (confirmacaoManual && itemId) {
+    if (!hasPermission(ctx.currentUser, "conferenciaEntrada")) {
+      return NextResponse.json(
+        {
+          ok: false,
+          code: "UNAUTHORIZED",
+          message: "Usuário sem permissão para Conferência de Entrada.",
+        },
+        { status: 403 }
+      );
+    }
+
+    const { data: itemRpc, error: itemErr } = await ctx.supabase.rpc(
+      "conferir_item_nf_entrada",
+      {
+        p_sessao_id: sessaoId,
+        p_codigo_barras: null,
+        p_item_id: itemId,
+        p_confirmacao_manual: true,
+        p_metodo_leitura: metodoLeitura,
+      }
+    );
+
+    if (itemErr) {
+      return NextResponse.json(
+        { ok: false, code: "INVALID_STATE", message: itemErr.message },
+        { status: 500 }
+      );
+    }
+
+    const r = (itemRpc ?? {}) as {
+      ok?: boolean;
+      code?: string;
+      message?: string;
+      nf_id?: string;
+      numero_nf?: string;
+      x_prod?: string;
+      q_conferida?: number;
+      q_com?: number;
+      nf_completa?: boolean;
+      codigo_pessoal?: string;
+    };
+
+    if (r.ok) {
+      return NextResponse.json({
+        ok: true,
+        code: "SCANNED",
+        scanKind: "ITEM_PRODUTO",
+        message: `Confirmação manual registrada: ${r.x_prod} (${r.q_conferida}/${r.q_com}) — NF ${r.numero_nf}.`,
+        nfCompleta: Boolean(r.nf_completa),
+        meta: {
+          nfId: r.nf_id,
+          numeroNf: r.numero_nf,
+          conferenteCodigo: r.codigo_pessoal,
+        },
+      });
+    }
+
+    return NextResponse.json(
+      {
+        ok: false,
+        code: (r.code as ScanResult["code"]) || "INVALID_STATE",
+        message: r.message || "Falha na confirmação manual.",
+      } satisfies ScanResult,
+      { status: r.code === "DUPLICATE_SCAN" ? 409 : 400 }
+    );
+  }
 
   // Caso especial: associar etiqueta desconhecida a uma NF "Pendente de consulta" na sessão aberta
   if (attachPendingNfId) {
@@ -178,6 +260,101 @@ export async function POST(request: Request) {
         return NextResponse.json(
           { ok: false, code: "INVALID_STATE", message: insVolErr.message },
           { status: 400 }
+        );
+      }
+    }
+  }
+
+  const adminScanCheck = createWmsAdminClient();
+  const { data: sessionMeta } = await adminScanCheck
+    .from("sessoes_conferencia")
+    .select("tipo_operacao")
+    .eq("id", sessaoId)
+    .maybeSingle();
+
+  // Caso especial de ENTRADA: checa se o código bipado corresponde a um produto (c_ean / c_ean_trib) em nf_itens
+  if (sessionMeta?.tipo_operacao === "ENTRADA" && !attachPendingNfId) {
+    const { data: sessionNfsRows } = await adminScanCheck
+      .from("notas_fiscais")
+      .select("id")
+      .eq("sessao_entrada_id", sessaoId)
+      .eq("ativo", true);
+
+    const sessionNfIds = (sessionNfsRows ?? []).map((n) => String(n.id));
+    if (sessionNfIds.length > 0) {
+      const [{ data: volMatch }, { count: nfItensCount }] = await Promise.all([
+        adminScanCheck
+          .from("volumes")
+          .select("id")
+          .in("nota_fiscal_id", sessionNfIds)
+          .eq("codigo_barras", barcodeClean)
+          .eq("ativo", true)
+          .limit(1)
+          .maybeSingle(),
+        adminScanCheck
+          .from("nf_itens")
+          .select("id", { count: "exact", head: true })
+          .in("nf_id", sessionNfIds)
+          .eq("ativo", true),
+      ]);
+
+      if (!volMatch && (nfItensCount ?? 0) > 0) {
+        const { data: itemRpc, error: itemErr } = await ctx.supabase.rpc(
+          "conferir_item_nf_entrada",
+          {
+            p_sessao_id: sessaoId,
+            p_codigo_barras: barcodeClean,
+            p_item_id: null,
+            p_confirmacao_manual: false,
+            p_metodo_leitura: metodoLeitura,
+          }
+        );
+
+        if (itemErr) {
+          return NextResponse.json(
+            { ok: false, code: "INVALID_STATE", message: itemErr.message },
+            { status: 500 }
+          );
+        }
+
+        const r = (itemRpc ?? {}) as {
+          ok?: boolean;
+          code?: string;
+          message?: string;
+          nf_id?: string;
+          numero_nf?: string;
+          x_prod?: string;
+          q_conferida?: number;
+          q_com?: number;
+          nf_completa?: boolean;
+          codigo_pessoal?: string;
+        };
+
+        if (r.ok) {
+          const nfCompleta = Boolean(r.nf_completa);
+          return NextResponse.json({
+            ok: true,
+            code: "SCANNED",
+            scanKind: "ITEM_PRODUTO",
+            message: nfCompleta
+              ? `Produto ${r.x_prod} (${r.q_conferida}/${r.q_com}) conferido — NF ${r.numero_nf} 100% conferida!`
+              : `Produto ${r.x_prod} (${r.q_conferida}/${r.q_com}) da NF ${r.numero_nf} bipado.`,
+            nfCompleta,
+            meta: {
+              nfId: r.nf_id,
+              numeroNf: r.numero_nf,
+              conferenteCodigo: r.codigo_pessoal,
+            },
+          });
+        }
+
+        return NextResponse.json(
+          {
+            ok: false,
+            code: (r.code as ScanResult["code"]) || "VOLUME_NOT_IN_SESSION",
+            message: r.message || "Item não pertence a esta NF",
+          } satisfies ScanResult,
+          { status: r.code === "DUPLICATE_SCAN" ? 409 : 400 }
         );
       }
     }

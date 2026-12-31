@@ -21,6 +21,7 @@ import type {
   ConferenciaCargaItem,
   EmpresaConfig,
   MetodoLeitura,
+  NfItem,
   NFeParsedData,
   NotaFiscal,
   PerfilUsuario,
@@ -220,14 +221,19 @@ export function createEntrySession(
     return { ok: false, message: "Leia ao menos uma NF-e de 44 dígitos para iniciar." };
   }
 
-  // Verificar duplicidade de NF já cadastrada
+  // Verificar duplicidade de NF ativa/armazenada (permitindo vincular pré-cadastro AGUARDANDO_INICIO do XML)
+  const preRegisteredByKey = new Map<string, NotaFiscal>();
   for (const nfItem of params.nfs) {
     const existing = state.notasFiscais.find((n) => n.chaveAcesso === nfItem.chaveAcesso);
     if (existing) {
-      return {
-        ok: false,
-        message: `NF ${nfItem.numeroNf} (chave ${nfItem.chaveAcesso.slice(-8)}) já está registrada no sistema com status ${existing.status}.`,
-      };
+      if (existing.status === "AGUARDANDO_INICIO") {
+        preRegisteredByKey.set(nfItem.chaveAcesso, existing);
+      } else {
+        return {
+          ok: false,
+          message: `NF ${nfItem.numeroNf} (chave ${nfItem.chaveAcesso.slice(-8)}) já está registrada no sistema com status ${existing.status}.`,
+        };
+      }
     }
   }
 
@@ -269,10 +275,26 @@ export function createEntrySession(
   };
 
   const newNfs: NotaFiscal[] = [];
+  const linkedPreIds = new Set<string>();
   const newVolumes: VolumeNF[] = [];
+  const newNfItens: NfItem[] = [];
 
   for (const parsed of params.nfs) {
+    const preNf = preRegisteredByKey.get(parsed.chaveAcesso);
+    if (preNf) {
+      linkedPreIds.add(preNf.id);
+      continue;
+    }
+
     const nfId = makeId("nf");
+    const derivedStatusConsulta =
+      parsed.statusConsulta ??
+      (parsed.origemDados === "PENDENTE_XML" || parsed.origemDados === "PENDENTE_CONSULTA"
+        ? "PENDENTE_XML"
+        : parsed.origemDados === "XML_UPLOAD" || parsed.origemDados === "EXTERNAL_API"
+        ? "COMPLETA"
+        : "RESUMIDA");
+
     newNfs.push({
       id: nfId,
       chaveAcesso: parsed.chaveAcesso,
@@ -288,6 +310,11 @@ export function createEntrySession(
       destinatarioCidade: parsed.destinatarioCidade,
       destinatarioUf: parsed.destinatarioUf,
       origemDados: parsed.origemDados,
+      statusConsulta: derivedStatusConsulta,
+      dataEmissao: parsed.dataEmissao ?? null,
+      transportadoraCnpj: parsed.transportadoraCnpj ?? null,
+      transportadoraNome: parsed.transportadoraNome ?? null,
+      dsTransportesConstaNaNota: parsed.dsTransportesConstaNaNota ?? null,
       sessaoEntradaId: sessionId,
       motoristaEntrada: driverClean,
       placaEntrada: plate,
@@ -300,6 +327,23 @@ export function createEntrySession(
       criadoEm: ts,
       atualizadoEm: ts,
     });
+
+    for (const it of parsed.itens ?? []) {
+      newNfItens.push({
+        id: makeId("nfi"),
+        nfId,
+        cProd: it.cProd,
+        cEan: it.cEan,
+        cEanTrib: it.cEanTrib,
+        xProd: it.xProd,
+        uCom: it.uCom,
+        qCom: it.qCom,
+        qConferida: 0,
+        status: "PENDENTE",
+        confirmadoManual: false,
+        ativo: true,
+      });
+    }
 
     parsed.codigosVolumes.forEach((barcode, idx) => {
       newVolumes.push({
@@ -318,7 +362,23 @@ export function createEntrySession(
   const nextState: WmsStoreState = {
     ...state,
     sessoes: [newSessao, ...state.sessoes],
-    notasFiscais: [...newNfs, ...state.notasFiscais],
+    notasFiscais: [
+      ...newNfs,
+      ...state.notasFiscais.map((n) =>
+        linkedPreIds.has(n.id)
+          ? {
+              ...n,
+              sessaoEntradaId: sessionId,
+              motoristaEntrada: driverClean,
+              placaEntrada: plate,
+              conferenteEntradaResumo: `${actor.nome} (${actor.codigoPessoal})`,
+              status: "EM_CONFERENCIA" as StatusNF,
+              atualizadoEm: ts,
+            }
+          : n
+      ),
+    ],
+    nfItens: [...state.nfItens, ...newNfItens],
     volumes: [...newVolumes, ...state.volumes],
     auditoriaLogs: appendAuditLog(state, {
       categoria: "OPERACAO",
@@ -329,11 +389,11 @@ export function createEntrySession(
       atorNome: actor.nome,
       atorCodigo: actor.codigoPessoal,
       atorPerfil: actor.perfil,
-      detalhes: `Sessão ${codigoSessao} iniciada (Placa ${plate}, Motorista ${driverClean}, ${newNfs.length} NF(s)).`,
+      detalhes: `Sessão ${codigoSessao} iniciada (Placa ${plate}, Motorista ${driverClean}, ${params.nfs.length} NF(s)).`,
       dadosNovos: {
         codigoSessao,
         placa: plate,
-        nfs: newNfs.map((n) => n.numeroNf),
+        nfs: params.nfs.map((n) => n.numeroNf),
       },
     }),
   };
@@ -504,7 +564,9 @@ export function processAtomicScan(
   actor: Usuario,
   params: {
     sessaoId: string;
-    codigoBarras: string;
+    codigoBarras?: string;
+    itemId?: string;
+    confirmacaoManual?: boolean;
     metodoLeitura?: MetodoLeitura;
   }
 ): { result: ScanResult; nextState: WmsStoreState } {
@@ -597,25 +659,287 @@ export function processAtomicScan(
     };
   }
 
-  const barcodeClean = sanitizeBarcodeOrKeyPostel(params.codigoBarras).toUpperCase();
+  const barcodeClean = sanitizeBarcodeOrKeyPostel(params.codigoBarras ?? "").toUpperCase();
   const sessionNfs = state.notasFiscais.filter((nf) =>
     sessao.tipoOperacao === "ENTRADA"
       ? nf.sessaoEntradaId === sessao.id
       : nf.sessaoSaidaId === sessao.id && nf.status === "AUTORIZADA_PARA_ENVIO"
   );
   const sessionNfIds = new Set(sessionNfs.map((n) => n.id));
+  const sessionNfItens = state.nfItens.filter(
+    (it) => it.ativo && sessionNfIds.has(it.nfId)
+  );
+
+  // Fluxo A: Confirmação manual de item sem GTIN / etiqueta rasgada
+  if (sessao.tipoOperacao === "ENTRADA" && params.confirmacaoManual && params.itemId) {
+    const targetItem = sessionNfItens.find((i) => i.id === params.itemId);
+    if (!targetItem) {
+      return {
+        result: {
+          ok: false,
+          code: "VOLUME_NOT_IN_SESSION",
+          message: "Item não pertence a esta NF",
+        },
+        nextState: state,
+      };
+    }
+    if (targetItem.qConferida >= targetItem.qCom) {
+      return {
+        result: {
+          ok: false,
+          code: "DUPLICATE_SCAN",
+          message: `Produto ${targetItem.xProd} já está 100% conferido.`,
+        },
+        nextState: state,
+      };
+    }
+
+    const nf = sessionNfs.find((n) => n.id === targetItem.nfId)!;
+    const ts = nowISO();
+    const updatedItem: NfItem = {
+      ...targetItem,
+      qConferida: targetItem.qCom,
+      status: "CONFERIDO",
+      conferidoEm: ts,
+      conferidoPorId: actor.id,
+      conferidoPor: actor.codigoPessoal,
+      confirmadoManual: true,
+    };
+
+    const nextNfItens = state.nfItens.map((i) =>
+      i.id === targetItem.id ? updatedItem : i
+    );
+    const allItemsDone = nextNfItens
+      .filter((i) => i.nfId === nf.id && i.ativo)
+      .every((i) => i.status === "CONFERIDO");
+
+    const updatedNf: NotaFiscal = {
+      ...nf,
+      quantidadeVolumesConferidaEntrada: allItemsDone
+        ? Math.max(nf.quantidadeVolumesConferidaEntrada, nf.quantidadeVolumesEsperada)
+        : nf.quantidadeVolumesConferidaEntrada,
+      status: allItemsDone
+        ? nf.status === "ARMAZENADA" || nf.status === "AUTORIZADA_PARA_ENVIO" || nf.status === "ENVIADA"
+          ? nf.status
+          : "CONFERIDA"
+        : "EM_CONFERENCIA",
+      atualizadoEm: ts,
+    };
+
+    const addedAfterReopen = (sessao.reabertaCount ?? 0) > 0;
+    const newCargaItem: ConferenciaCargaItem = {
+      id: makeId("citem"),
+      sessaoId: sessao.id,
+      notaFiscalId: nf.id,
+      numeroNf: nf.numeroNf,
+      volumeId: "",
+      nfItemId: targetItem.id,
+      bipagemId: null,
+      codigoBarras:
+        targetItem.cEan !== "SEM GTIN" ? targetItem.cEan : targetItem.cProd || "MANUAL",
+      descricaoVolume: `${targetItem.xProd} (${targetItem.qCom}/${targetItem.qCom} ${targetItem.uCom}) [confirmação manual]`,
+      conferenteId: actor.id,
+      conferenteNome: actor.nome,
+      conferenteCodigo: actor.codigoPessoal,
+      placaVeiculo: sessao.placaVeiculo,
+      motoristaNome: sessao.motoristaNome,
+      metodoLeitura: params.metodoLeitura ?? "CAMERA",
+      adicionadoAposFechamento: addedAfterReopen,
+      bipadoEm: ts,
+      removido: false,
+    };
+
+    const nextState: WmsStoreState = {
+      ...state,
+      nfItens: nextNfItens,
+      notasFiscais: state.notasFiscais.map((n) => (n.id === nf.id ? updatedNf : n)),
+      conferenciaCargaItens: [newCargaItem, ...state.conferenciaCargaItens],
+      auditoriaLogs: appendAuditLog(state, {
+        categoria: "OPERACAO",
+        acao: "ITEM_NF_CONFIRMACAO_MANUAL",
+        tabelaAfetada: "nf_itens",
+        registroId: targetItem.id,
+        atorId: actor.id,
+        atorNome: actor.nome,
+        atorCodigo: actor.codigoPessoal,
+        atorPerfil: actor.perfil,
+        detalhes: `Produto ${targetItem.xProd} (${targetItem.cEan}) da NF ${nf.numeroNf} recebeu confirmação manual por ${actor.nome} (${actor.codigoPessoal}).`,
+      }),
+    };
+
+    return {
+      result: {
+        ok: true,
+        code: "SCANNED",
+        scanKind: "ITEM_PRODUTO",
+        message: `Confirmação manual registrada: ${targetItem.xProd} (${targetItem.qCom}/${targetItem.qCom}) — NF ${nf.numeroNf}.`,
+        notaFiscal: updatedNf,
+        nfItem: updatedItem,
+        nfCompleta: allItemsDone,
+        bipagem: { conferenteCodigo: actor.codigoPessoal } as Bipagem,
+      },
+      nextState,
+    };
+  }
 
   // Localiza volume pertencente às NFs abertas nesta sessão
   const volume = state.volumes.find(
     (v) => v.codigoBarras.toUpperCase() === barcodeClean && sessionNfIds.has(v.notaFiscalId)
   );
 
+  // Fluxo B: Se não for etiqueta de volume na ENTRADA, tenta cruzar pelo c_ean / c_ean_trib em nf_itens
+  if (!volume && sessao.tipoOperacao === "ENTRADA" && sessionNfItens.length > 0) {
+    const validBarcode =
+      barcodeClean !== "" && barcodeClean !== "SEM GTIN" && barcodeClean !== "SEMGTIN";
+    const matchingPendingItem = validBarcode
+      ? sessionNfItens.find(
+          (i) =>
+            (i.cEan.toUpperCase() === barcodeClean ||
+              i.cEanTrib.toUpperCase() === barcodeClean) &&
+            i.qConferida < i.qCom
+        )
+      : undefined;
+
+    if (!matchingPendingItem) {
+      const alreadyDoneItem = validBarcode
+        ? sessionNfItens.find(
+            (i) =>
+              i.cEan.toUpperCase() === barcodeClean ||
+              i.cEanTrib.toUpperCase() === barcodeClean
+          )
+        : undefined;
+
+      if (alreadyDoneItem) {
+        return {
+          result: {
+            ok: false,
+            code: "DUPLICATE_SCAN",
+            message: `ALERTA: Quantidade esperada do código ${barcodeClean} (${alreadyDoneItem.xProd}) já foi 100% conferida nesta NF!`,
+          },
+          nextState: {
+            ...state,
+            auditoriaLogs: appendAuditLog(state, {
+              categoria: "BIPAGEM_ANTIFRAUDE",
+              acao: "TENTATIVA_BIP_DUPLICADO",
+              tabelaAfetada: "nf_itens",
+              registroId: alreadyDoneItem.id,
+              atorId: actor.id,
+              atorNome: actor.nome,
+              atorCodigo: actor.codigoPessoal,
+              atorPerfil: actor.perfil,
+              detalhes: `Bipagem excedente bloqueada para EAN ${barcodeClean} (${alreadyDoneItem.xProd}).`,
+            }),
+          },
+        };
+      }
+
+      return {
+        result: {
+          ok: false,
+          code: "VOLUME_NOT_IN_SESSION",
+          message: "Item não pertence a esta NF",
+        },
+        nextState: {
+          ...state,
+          auditoriaLogs: appendAuditLog(state, {
+            categoria: "BIPAGEM_ANTIFRAUDE",
+            acao: "TENTATIVA_BIP_INVALIDO",
+            tabelaAfetada: "nf_itens",
+            registroId: sessao.id,
+            atorId: actor.id,
+            atorNome: actor.nome,
+            atorCodigo: actor.codigoPessoal,
+            atorPerfil: actor.perfil,
+            detalhes: `Código ${barcodeClean} rejeitado na sessão ${sessao.codigoSessao}: Item não pertence a esta NF.`,
+          }),
+        },
+      };
+    }
+
+    const nf = sessionNfs.find((n) => n.id === matchingPendingItem.nfId)!;
+    const ts = nowISO();
+    const nextQtd = Math.min(matchingPendingItem.qCom, matchingPendingItem.qConferida + 1);
+    const updatedItem: NfItem = {
+      ...matchingPendingItem,
+      qConferida: nextQtd,
+      status: nextQtd >= matchingPendingItem.qCom ? "CONFERIDO" : "PENDENTE",
+      conferidoEm: ts,
+      conferidoPorId: actor.id,
+      conferidoPor: actor.codigoPessoal,
+    };
+
+    const nextNfItens = state.nfItens.map((i) =>
+      i.id === matchingPendingItem.id ? updatedItem : i
+    );
+    const allItemsDone = nextNfItens
+      .filter((i) => i.nfId === nf.id && i.ativo)
+      .every((i) => i.status === "CONFERIDO");
+
+    const updatedNf: NotaFiscal = {
+      ...nf,
+      quantidadeVolumesConferidaEntrada: allItemsDone
+        ? Math.max(nf.quantidadeVolumesConferidaEntrada, nf.quantidadeVolumesEsperada)
+        : nf.quantidadeVolumesConferidaEntrada,
+      status: allItemsDone
+        ? nf.status === "ARMAZENADA" || nf.status === "AUTORIZADA_PARA_ENVIO" || nf.status === "ENVIADA"
+          ? nf.status
+          : "CONFERIDA"
+        : "EM_CONFERENCIA",
+      atualizadoEm: ts,
+    };
+
+    const addedAfterReopen = (sessao.reabertaCount ?? 0) > 0;
+    const newCargaItem: ConferenciaCargaItem = {
+      id: makeId("citem"),
+      sessaoId: sessao.id,
+      notaFiscalId: nf.id,
+      numeroNf: nf.numeroNf,
+      volumeId: "",
+      nfItemId: matchingPendingItem.id,
+      bipagemId: null,
+      codigoBarras: barcodeClean,
+      descricaoVolume: `${matchingPendingItem.xProd} (${nextQtd}/${matchingPendingItem.qCom} ${matchingPendingItem.uCom})`,
+      conferenteId: actor.id,
+      conferenteNome: actor.nome,
+      conferenteCodigo: actor.codigoPessoal,
+      placaVeiculo: sessao.placaVeiculo,
+      motoristaNome: sessao.motoristaNome,
+      metodoLeitura: params.metodoLeitura ?? "CAMERA",
+      adicionadoAposFechamento: addedAfterReopen,
+      bipadoEm: ts,
+      removido: false,
+    };
+
+    const nextState: WmsStoreState = {
+      ...state,
+      nfItens: nextNfItens,
+      notasFiscais: state.notasFiscais.map((n) => (n.id === nf.id ? updatedNf : n)),
+      conferenciaCargaItens: [newCargaItem, ...state.conferenciaCargaItens],
+    };
+
+    return {
+      result: {
+        ok: true,
+        code: "SCANNED",
+        scanKind: "ITEM_PRODUTO",
+        message: allItemsDone
+          ? `Produto ${matchingPendingItem.xProd} (${nextQtd}/${matchingPendingItem.qCom}) — NF ${nf.numeroNf} 100% conferida!`
+          : `Produto ${matchingPendingItem.xProd} (${nextQtd}/${matchingPendingItem.qCom}) da NF ${nf.numeroNf} bipado.`,
+        notaFiscal: updatedNf,
+        nfItem: updatedItem,
+        nfCompleta: allItemsDone,
+        bipagem: { conferenteCodigo: actor.codigoPessoal } as Bipagem,
+      },
+      nextState,
+    };
+  }
+
   if (!volume) {
     return {
       result: {
         ok: false,
         code: "VOLUME_NOT_IN_SESSION",
-        message: `Código "${barcodeClean}" não pertence às NFs abertas nesta sessão.`,
+        message: "Item não pertence a esta NF",
       },
       nextState: {
         ...state,
@@ -628,7 +952,7 @@ export function processAtomicScan(
           atorNome: actor.nome,
           atorCodigo: actor.codigoPessoal,
           atorPerfil: actor.perfil,
-          detalhes: `Código ${barcodeClean} rejeitado na sessão ${sessao.codigoSessao} (${sessao.tipoOperacao}): não pertence às NFs abertas.`,
+          detalhes: `Código ${barcodeClean} rejeitado na sessão ${sessao.codigoSessao} (${sessao.tipoOperacao}): Item não pertence a esta NF.`,
           dadosNovos: { codigoBarras: barcodeClean, sessao: sessao.codigoSessao },
         }),
       },
@@ -919,9 +1243,13 @@ export function finalizeEntrySession(
   const sessionNfs = state.notasFiscais.filter(
     (n) => n.sessaoEntradaId === sessao.id
   );
-  const missingNfs = sessionNfs.filter(
-    (n) => n.quantidadeVolumesConferidaEntrada < n.quantidadeVolumesEsperada
-  );
+  const missingNfs = sessionNfs.filter((n) => {
+    const itemsOfNf = state.nfItens.filter((i) => i.nfId === n.id && i.ativo);
+    if (itemsOfNf.length > 0) {
+      return itemsOfNf.some((i) => i.status !== "CONFERIDO");
+    }
+    return n.quantidadeVolumesConferidaEntrada < n.quantidadeVolumesEsperada;
+  });
 
   if (missingNfs.length > 0 && !params.confirmarDivergencia) {
     return {
@@ -976,6 +1304,15 @@ export function finalizeEntrySession(
         atualizadoEm: ts,
       };
     }),
+    nfItens: hasDivergence
+      ? state.nfItens.map((i) => {
+          const nfBelongs = missingIds.has(i.nfId);
+          if (nfBelongs && i.status === "PENDENTE") {
+            return { ...i, status: "DIVERGENTE" };
+          }
+          return i;
+        })
+      : state.nfItens,
     auditoriaLogs: appendAuditLog(state, {
       categoria: "OPERACAO",
       acao: hasDivergence
@@ -1496,33 +1833,55 @@ export async function removeCargaItemWithAdminAuth(
   }
 
   const ts = nowISO();
-  const nextVolumes = state.volumes.map((v) =>
-    v.id === item.volumeId
-      ? {
-          ...v,
-          conferidoEntrada: false,
-          conferidoEntradaEm: null,
-          conferidoEntradaPorId: null,
-          conferidoEntradaPorNome: null,
-          conferidoEntradaCodigo: null,
-        }
-      : v
-  );
+  const nextVolumes = item.volumeId
+    ? state.volumes.map((v) =>
+        v.id === item.volumeId
+          ? {
+              ...v,
+              conferidoEntrada: false,
+              conferidoEntradaEm: null,
+              conferidoEntradaPorId: null,
+              conferidoEntradaPorNome: null,
+              conferidoEntradaCodigo: null,
+            }
+          : v
+      )
+    : state.volumes;
+
+  const nextNfItens = item.nfItemId
+    ? state.nfItens.map((it) => {
+        if (it.id !== item.nfItemId) return it;
+        const nextQ = Math.max(0, it.qConferida - 1);
+        return {
+          ...it,
+          qConferida: nextQ,
+          status: "PENDENTE" as NfItem["status"],
+          confirmadoManual: nextQ <= 0 ? false : it.confirmadoManual,
+        };
+      })
+    : state.nfItens;
 
   const countDone = nextVolumes.filter(
     (v) => v.notaFiscalId === item.notaFiscalId && v.conferidoEntrada
   ).length;
+  const itemsOfNf = nextNfItens.filter(
+    (it) => it.nfId === item.notaFiscalId && it.ativo
+  );
 
   const nextNfs = state.notasFiscais.map((n) => {
     if (n.id !== item.notaFiscalId) return n;
     const isOpen =
       sessao?.status === "ABERTA" || sessao?.status === "EM_CONFERENCIA";
+    const itemsComplete =
+      itemsOfNf.length > 0 && itemsOfNf.every((it) => it.status === "CONFERIDO");
+    const volsComplete =
+      itemsOfNf.length === 0 && countDone >= n.quantidadeVolumesEsperada;
     const nextStatus: StatusNF =
       n.status === "ARMAZENADA"
         ? "ARMAZENADA"
         : isOpen
         ? "EM_CONFERENCIA"
-        : countDone >= n.quantidadeVolumesEsperada
+        : itemsComplete || volsComplete
         ? "CONFERIDA"
         : "DIVERGENTE";
     return {
@@ -1536,6 +1895,7 @@ export async function removeCargaItemWithAdminAuth(
   const nextState: WmsStoreState = {
     ...state,
     volumes: nextVolumes,
+    nfItens: nextNfItens,
     notasFiscais: nextNfs,
     bipagens: state.bipagens.map((b) =>
       b.id === item.bipagemId ||
@@ -1586,5 +1946,265 @@ export async function removeCargaItemWithAdminAuth(
     ok: true,
     nextState,
     message: `Item ${item.codigoBarras} removido da planilha com autorização do ADM ${authorizingAdmin.nome}.`,
+  };
+}
+
+export function importXmlNfeBatchState(
+  state: WmsStoreState,
+  actor: Usuario,
+  parsedNfs: NFeParsedData[]
+): {
+  ok: true;
+  createdCount: number;
+  updatedAndCrossedCount: number;
+  crossedItemsTotal: number;
+  nextState: WmsStoreState;
+} {
+  let nextNfs = [...state.notasFiscais];
+  let nextNfItens = [...state.nfItens];
+  const nextVolumes = [...state.volumes];
+  let nextLogs = [...state.auditoriaLogs];
+  const ts = nowISO();
+
+  let createdCount = 0;
+  let updatedAndCrossedCount = 0;
+  let crossedItemsTotal = 0;
+
+  for (const d of parsedNfs) {
+    const existing = nextNfs.find((n) => n.chaveAcesso === d.chaveAcesso);
+    if (existing) {
+      updatedAndCrossedCount++;
+      const nfId = existing.id;
+      const existingVols = nextVolumes.filter((v) => v.notaFiscalId === nfId);
+      const existingItems = nextNfItens.filter((i) => i.nfId === nfId && i.ativo);
+
+      // Coletar códigos bipados anteriormente para cruzamento automático
+      const scannedCodes = state.conferenciaCargaItens
+        .filter((c) => c.notaFiscalId === nfId && !c.removido)
+        .map((c) => ({
+          code: c.codigoBarras.toUpperCase(),
+          em: c.bipadoEm,
+          porId: c.conferenteId,
+          porCod: c.conferenteCodigo,
+        }));
+
+      if (scannedCodes.length === 0) {
+        for (const v of existingVols) {
+          if (v.conferidoEntrada) {
+            scannedCodes.push({
+              code: v.codigoBarras.toUpperCase(),
+              em: v.conferidoEntradaEm ?? ts,
+              porId: v.conferidoEntradaPorId ?? actor.id,
+              porCod: v.conferidoEntradaCodigo ?? actor.codigoPessoal,
+            });
+          }
+        }
+      }
+
+      if (existingItems.length === 0 && (d.itens?.length ?? 0) > 0) {
+        const addedItems: NfItem[] = (d.itens ?? []).map((it) => {
+          let qConf = 0;
+          let confEm: string | null = null;
+          let confPorId: string | null = null;
+          let confPor: string | null = null;
+
+          const validEans = new Set(
+            [it.cEan.toUpperCase(), it.cEanTrib.toUpperCase()].filter(
+              (e) => e !== "" && e !== "SEM GTIN"
+            )
+          );
+
+          if (validEans.size > 0) {
+            for (let idx = scannedCodes.length - 1; idx >= 0 && qConf < it.qCom; idx--) {
+              if (validEans.has(scannedCodes[idx].code)) {
+                qConf = Math.min(it.qCom, qConf + 1);
+                confEm = scannedCodes[idx].em;
+                confPorId = scannedCodes[idx].porId;
+                confPor = scannedCodes[idx].porCod;
+                crossedItemsTotal++;
+                scannedCodes.splice(idx, 1);
+              }
+            }
+          }
+
+          return {
+            id: makeId("nfi"),
+            nfId,
+            cProd: it.cProd,
+            cEan: it.cEan,
+            cEanTrib: it.cEanTrib,
+            xProd: it.xProd,
+            uCom: it.uCom,
+            qCom: it.qCom,
+            qConferida: qConf,
+            status: qConf >= it.qCom ? "CONFERIDO" : "PENDENTE",
+            conferidoEm: confEm,
+            conferidoPorId: confPorId,
+            conferidoPor: confPor,
+            confirmadoManual: false,
+            ativo: true,
+          };
+        });
+        nextNfItens = [...nextNfItens, ...addedItems];
+      }
+
+      // Completar volumes se XML tiver mais volumes que fallback
+      if (d.quantidadeVolumesEsperada > existingVols.length) {
+        const existingBarcodes = new Set(
+          existingVols.map((v) => v.codigoBarras.toUpperCase())
+        );
+        for (let i = existingVols.length; i < d.quantidadeVolumesEsperada; i++) {
+          const seq = i + 1;
+          let barcode = `DS-${d.numeroNf.slice(-6)}-${String(seq).padStart(2, "0")}`;
+          if (existingBarcodes.has(barcode)) barcode = `${barcode}-X${seq}`;
+          existingBarcodes.add(barcode);
+          nextVolumes.push({
+            id: makeId("vol"),
+            notaFiscalId: nfId,
+            numeroSequencial: seq,
+            codigoBarras: barcode,
+            descricaoEtiqueta: `Volume ${seq}/${d.quantidadeVolumesEsperada} — NF ${d.numeroNf}`,
+            conferidoEntrada: false,
+            conferidoSaida: false,
+            ativo: true,
+          });
+        }
+      }
+
+      nextNfs = nextNfs.map((n) =>
+        n.id === nfId
+          ? {
+              ...n,
+              numeroNf: d.numeroNf,
+              serie: d.serie,
+              emitenteRazaoSocial: d.emitenteRazaoSocial,
+              emitenteNomeFantasia: d.emitenteNomeFantasia ?? null,
+              emitenteCnpj: d.emitenteCnpj,
+              destinatarioNome: d.destinatarioNome,
+              destinatarioDocumento: d.destinatarioDocumento,
+              destinatarioCidade: d.destinatarioCidade,
+              destinatarioUf: d.destinatarioUf,
+              dataEmissao: d.dataEmissao ?? null,
+              transportadoraCnpj: d.transportadoraCnpj ?? null,
+              transportadoraNome: d.transportadoraNome ?? null,
+              dsTransportesConstaNaNota: d.dsTransportesConstaNaNota ?? null,
+              quantidadeVolumesEsperada: Math.max(
+                n.quantidadeVolumesConferidaEntrada,
+                d.quantidadeVolumesEsperada
+              ),
+              origemDados: "XML_UPLOAD",
+              statusConsulta: "COMPLETA",
+              atualizadoEm: ts,
+            }
+          : n
+      );
+
+      nextLogs = appendAuditLog(
+        { ...state, auditoriaLogs: nextLogs },
+        {
+          categoria: "OPERACAO",
+          acao: "XML_IMPORTADO_VINCULADO_NF_EXISTENTE",
+          tabelaAfetada: "notas_fiscais",
+          registroId: nfId,
+          atorId: actor.id,
+          atorNome: actor.nome,
+          atorCodigo: actor.codigoPessoal,
+          atorPerfil: actor.perfil,
+          detalhes: `XML da NF ${d.numeroNf} vinculado à nota existente (${existing.origemDados} → XML_UPLOAD) com ${d.itens?.length ?? 0} item(ns).`,
+        }
+      );
+    } else {
+      createdCount++;
+      const nfId = makeId("nf");
+      const createdNf: NotaFiscal = {
+        id: nfId,
+        chaveAcesso: d.chaveAcesso,
+        numeroNf: d.numeroNf,
+        serie: d.serie,
+        ufEmitente: d.ufEmitente,
+        aammEmissao: d.aammEmissao,
+        emitenteRazaoSocial: d.emitenteRazaoSocial,
+        emitenteNomeFantasia: d.emitenteNomeFantasia ?? null,
+        emitenteCnpj: d.emitenteCnpj,
+        destinatarioNome: d.destinatarioNome,
+        destinatarioDocumento: d.destinatarioDocumento,
+        destinatarioCidade: d.destinatarioCidade,
+        destinatarioUf: d.destinatarioUf,
+        origemDados: "XML_UPLOAD",
+        statusConsulta: "COMPLETA",
+        dataEmissao: d.dataEmissao ?? null,
+        transportadoraCnpj: d.transportadoraCnpj ?? null,
+        transportadoraNome: d.transportadoraNome ?? null,
+        dsTransportesConstaNaNota: d.dsTransportesConstaNaNota ?? null,
+        sessaoEntradaId: null,
+        quantidadeVolumesEsperada: d.quantidadeVolumesEsperada,
+        quantidadeVolumesConferidaEntrada: 0,
+        quantidadeVolumesConferidaSaida: 0,
+        status: "AGUARDANDO_INICIO",
+        ativo: true,
+        criadoEm: ts,
+        atualizadoEm: ts,
+      };
+      nextNfs = [createdNf, ...nextNfs];
+
+      for (const it of d.itens ?? []) {
+        nextNfItens.push({
+          id: makeId("nfi"),
+          nfId,
+          cProd: it.cProd,
+          cEan: it.cEan,
+          cEanTrib: it.cEanTrib,
+          xProd: it.xProd,
+          uCom: it.uCom,
+          qCom: it.qCom,
+          qConferida: 0,
+          status: "PENDENTE",
+          confirmadoManual: false,
+          ativo: true,
+        });
+      }
+
+      d.codigosVolumes.forEach((barcode, idx) => {
+        nextVolumes.push({
+          id: makeId("vol"),
+          notaFiscalId: nfId,
+          numeroSequencial: idx + 1,
+          codigoBarras: barcode.toUpperCase(),
+          descricaoEtiqueta: `Volume ${idx + 1}/${d.quantidadeVolumesEsperada} — NF ${d.numeroNf}`,
+          conferidoEntrada: false,
+          conferidoSaida: false,
+          ativo: true,
+        });
+      });
+
+      nextLogs = appendAuditLog(
+        { ...state, auditoriaLogs: nextLogs },
+        {
+          categoria: "OPERACAO",
+          acao: "XML_IMPORTADO_PRE_CADASTRO",
+          tabelaAfetada: "notas_fiscais",
+          registroId: nfId,
+          atorId: actor.id,
+          atorNome: actor.nome,
+          atorCodigo: actor.codigoPessoal,
+          atorPerfil: actor.perfil,
+          detalhes: `XML da NF ${d.numeroNf} importado (${d.itens?.length ?? 0} item(ns), ${d.quantidadeVolumesEsperada} vol(s)).`,
+        }
+      );
+    }
+  }
+
+  return {
+    ok: true,
+    createdCount,
+    updatedAndCrossedCount,
+    crossedItemsTotal,
+    nextState: {
+      ...state,
+      notasFiscais: nextNfs,
+      nfItens: nextNfItens,
+      volumes: nextVolumes,
+      auditoriaLogs: nextLogs,
+    },
   };
 }

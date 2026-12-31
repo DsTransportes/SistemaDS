@@ -1,9 +1,10 @@
 "use client";
 
-import React, { useMemo, useRef, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
   Building2,
   CheckCircle2,
+  Cpu,
   FileClock,
   ImagePlus,
   Mail,
@@ -28,7 +29,7 @@ import {
   normalizePhonePostel,
   normalizeSingleLinePostel,
 } from "@/lib/postel";
-import type { EmpresaConfig } from "@/types/wms";
+import type { EmpresaConfig, NfeIntegrationStatus } from "@/types/wms";
 
 const FALLBACK_LOGO = "/images/ds-transportes-logo.png";
 
@@ -41,8 +42,10 @@ const SAVE_STEPS = [
 
 function EmpresaConfigForm({
   initialConfig,
+  nfeStatus,
 }: {
   initialConfig: EmpresaConfig;
+  nfeStatus: NfeIntegrationStatus;
 }) {
   const { updateEmpresaConfig } = useWms();
   const fileInputRef = useRef<HTMLInputElement | null>(null);
@@ -467,6 +470,52 @@ function EmpresaConfigForm({
               </p>
             )}
           </div>
+
+          {/* Card Discreto de Status das Integrações NF-e */}
+          <div className="rounded-2xl border border-[#E2E8F0] bg-white p-5 shadow-2xs space-y-3">
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2 text-xs font-bold uppercase text-[#0B1C26]">
+                <Cpu className="h-4 w-4 text-[#0095EB]" />
+                <span>Integrações NF-e (Motor Híbrido)</span>
+              </div>
+              <span className="rounded-full bg-[#E6F4FD] px-2 py-0.5 text-[10px] font-bold text-[#007AC2]">
+                Híbrido
+              </span>
+            </div>
+
+            <div className="space-y-2 text-xs">
+              <div className="flex items-center justify-between gap-2 rounded-xl border border-[#E2E8F0] bg-[#F4F7F9] px-3 py-2">
+                <span className="font-semibold text-[#0B1C26]">
+                  Parser XML (Gratuito)
+                </span>
+                <span className="inline-flex items-center gap-1 rounded-full bg-[#D1FAE5] px-2.5 py-0.5 text-[11px] font-bold text-[#065F46]">
+                  🟢 Ativo
+                </span>
+              </div>
+
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[#E2E8F0] bg-[#F4F7F9] px-3 py-2">
+                <span className="font-semibold text-[#0B1C26]">
+                  API Consulta NF-e (Infosimples)
+                </span>
+                {nfeStatus.externalApiActive ? (
+                  <span className="inline-flex items-center gap-1 rounded-full bg-[#D1FAE5] px-2.5 py-0.5 text-[11px] font-bold text-[#065F46]">
+                    🟢 Ativa
+                  </span>
+                ) : (
+                  <span className="inline-flex items-center gap-1 rounded-full bg-[#FEF3C7] px-2.5 py-0.5 text-[11px] font-bold text-[#92400E]">
+                    🟡 Pendente de ativação (aguardando chave na Vercel)
+                  </span>
+                )}
+              </div>
+            </div>
+
+            <p className="text-[11px] text-[#64748B]">
+              Ordem automática de consulta: 1º XML já importado no banco → 2º
+              API Infosimples (quando <code className="font-mono">NFE_API_KEY</code>{" "}
+              estiver configurada) → 3º Fallback{" "}
+              <code className="font-mono">PENDENTE_XML</code> sem travar a doca.
+            </p>
+          </div>
         </div>
       </div>
     </div>
@@ -475,6 +524,28 @@ function EmpresaConfigForm({
 
 export default function DadosEmpresaPage() {
   const { state } = useWms();
+  const [nfeStatus, setNfeStatus] = useState<NfeIntegrationStatus>({
+    xmlParserActive: true,
+    externalApiActive: false,
+    providerMode: "xml_upload",
+  });
+
+  useEffect(() => {
+    let active = true;
+    fetch("/api/nfe/consultar", { cache: "no-store" })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((json: { ok?: boolean; status?: NfeIntegrationStatus } | null) => {
+        if (active && json?.ok && json.status) {
+          setNfeStatus(json.status);
+        }
+      })
+      .catch(() => {
+        // fallback silencioso
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
 
   const companyAuditLogs = useMemo(
     () =>
@@ -494,6 +565,7 @@ export default function DadosEmpresaPage() {
         <EmpresaConfigForm
           key={`${state.empresaConfig.id}-${state.empresaConfig.atualizadoEm}`}
           initialConfig={state.empresaConfig}
+          nfeStatus={nfeStatus}
         />
 
         {companyAuditLogs.length > 0 && (

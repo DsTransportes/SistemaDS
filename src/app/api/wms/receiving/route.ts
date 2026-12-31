@@ -77,7 +77,12 @@ export async function POST(request: Request) {
         destinatario_documento: resolved.data.destinatarioDocumento,
         destinatario_cidade: resolved.data.destinatarioCidade,
         destinatario_uf: resolved.data.destinatarioUf,
-        origem_dados: "CONSULTA_SEFAZ",
+        origem_dados: resolved.data.origemDados,
+        status_consulta: resolved.data.statusConsulta ?? "COMPLETA",
+        transportadora_cnpj: resolved.data.transportadoraCnpj ?? null,
+        transportadora_nome: resolved.data.transportadoraNome ?? null,
+        ds_transportes_consta_na_nota:
+          resolved.data.dsTransportesConstaNaNota ?? null,
       })
       .eq("id", nf.id);
 

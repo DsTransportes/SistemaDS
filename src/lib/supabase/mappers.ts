@@ -8,10 +8,13 @@ import type {
   Bipagem,
   ConferenciaCargaItem,
   EmpresaConfig,
+  NfItem,
   NotaFiscal,
   PerfilUsuario,
   RegistroEnviado,
   SessaoConferencia,
+  StatusConsultaNF,
+  StatusNFItem,
   Usuario,
   VolumeNF,
 } from "@/types/wms";
@@ -160,6 +163,18 @@ export function mapNotaFiscalRow(
     destinatarioCidade: String(row.destinatario_cidade ?? ""),
     destinatarioUf: String(row.destinatario_uf ?? ""),
     origemDados: row.origem_dados as NotaFiscal["origemDados"],
+    statusConsulta: (row.status_consulta as StatusConsultaNF) ?? "COMPLETA",
+    dataEmissao: row.data_emissao ? String(row.data_emissao) : null,
+    transportadoraCnpj: row.transportadora_cnpj
+      ? String(row.transportadora_cnpj)
+      : null,
+    transportadoraNome: row.transportadora_nome
+      ? String(row.transportadora_nome)
+      : null,
+    dsTransportesConstaNaNota:
+      typeof row.ds_transportes_consta_na_nota === "boolean"
+        ? row.ds_transportes_consta_na_nota
+        : null,
     sessaoEntradaId: row.sessao_entrada_id ? String(row.sessao_entrada_id) : null,
     sessaoSaidaId: row.sessao_saida_id ? String(row.sessao_saida_id) : null,
     motoristaEntrada: sessaoEnt?.motoristaNome ?? null,
@@ -333,6 +348,26 @@ export function mapAuditoriaRow(row: Record<string, unknown>): AuditoriaLog {
   };
 }
 
+export function mapNfItemRow(row: Record<string, unknown>): NfItem {
+  return {
+    id: String(row.id),
+    nfId: String(row.nf_id),
+    cProd: String(row.c_prod ?? ""),
+    cEan: String(row.c_ean ?? "SEM GTIN"),
+    cEanTrib: String(row.c_ean_trib ?? "SEM GTIN"),
+    xProd: String(row.x_prod ?? ""),
+    uCom: String(row.u_com ?? "UN"),
+    qCom: Number(row.q_com ?? 1),
+    qConferida: Number(row.q_conferida ?? 0),
+    status: (row.status as StatusNFItem) ?? "PENDENTE",
+    conferidoEm: row.conferido_em ? String(row.conferido_em) : null,
+    conferidoPorId: row.conferido_por_id ? String(row.conferido_por_id) : null,
+    conferidoPor: row.conferido_por ? String(row.conferido_por) : null,
+    confirmadoManual: Boolean(row.confirmado_manual),
+    ativo: row.ativo !== false,
+  };
+}
+
 export function mapConferenciaCargaItemRow(
   row: Record<string, unknown>
 ): ConferenciaCargaItem {
@@ -341,7 +376,8 @@ export function mapConferenciaCargaItemRow(
     sessaoId: String(row.sessao_id),
     notaFiscalId: String(row.nota_fiscal_id),
     numeroNf: String(row.numero_nf ?? ""),
-    volumeId: String(row.volume_id),
+    volumeId: row.volume_id ? String(row.volume_id) : "",
+    nfItemId: row.nf_item_id ? String(row.nf_item_id) : null,
     bipagemId: row.bipagem_id ? String(row.bipagem_id) : null,
     codigoBarras: String(row.codigo_barras ?? ""),
     descricaoVolume: String(row.descricao_volume ?? ""),

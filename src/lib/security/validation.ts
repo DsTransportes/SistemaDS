@@ -41,16 +41,26 @@ export const nfeChaveSchema = z
   .transform((v) => sanitizeDigits(sanitizeBarcodeOrKeyPostel(v)))
   .refine((v) => v.length === 44, "A chave da NF-e deve conter 44 dígitos.");
 
-export const bipagemSchema = z.object({
+export const bipagemBaseSchema = z.object({
   sessaoId: z.string().min(1, "Sessão inválida."),
   codigoBarras: z
     .string()
     .transform((v) => sanitizeBarcodeOrKeyPostel(v))
-    .pipe(z.string().min(3, "Código de barras inválido.").max(120)),
+    .pipe(z.string().max(120))
+    .optional(),
+  itemId: z.string().min(1).optional(),
+  confirmacaoManual: z.boolean().optional(),
   metodoLeitura: z
     .enum(["CAMERA", "OCR_IMAGEM", "TESTE_SIMULADO"])
     .default("CAMERA"),
 });
+
+export const bipagemSchema = bipagemBaseSchema.refine(
+  (v) =>
+    Boolean(v.confirmacaoManual && v.itemId) ||
+    Boolean(v.codigoBarras && v.codigoBarras.length >= 3),
+  "Informe um código de barras válido ou selecione o item para confirmação manual."
+);
 
 export const prazoUpdateSchema = z.object({
   notaFiscalId: z.string().min(1),

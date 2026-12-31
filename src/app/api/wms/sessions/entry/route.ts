@@ -26,8 +26,35 @@ const parsedNfInputSchema = z.object({
   quantidadeVolumesEsperada: z.number().int().min(1).max(5000),
   codigosVolumes: z.array(z.string().trim().min(3).max(120)).min(1),
   origemDados: z
-    .enum(["CONSULTA_SEFAZ", "PENDENTE_CONSULTA", "FALLBACK_MANUAL_CAMERA"])
-    .default("CONSULTA_SEFAZ"),
+    .enum([
+      "XML_UPLOAD",
+      "EXTERNAL_API",
+      "MOCK",
+      "PENDENTE_XML",
+      "CONSULTA_SEFAZ",
+      "PENDENTE_CONSULTA",
+      "FALLBACK_MANUAL_CAMERA",
+    ])
+    .default("PENDENTE_XML"),
+  statusConsulta: z
+    .enum(["COMPLETA", "RESUMIDA", "PENDENTE_XML"])
+    .optional(),
+  dataEmissao: z.string().nullable().optional(),
+  transportadoraCnpj: z.string().nullable().optional(),
+  transportadoraNome: z.string().nullable().optional(),
+  dsTransportesConstaNaNota: z.boolean().nullable().optional(),
+  itens: z
+    .array(
+      z.object({
+        cProd: z.string().trim().max(80).default(""),
+        cEan: z.string().trim().max(60).default("SEM GTIN"),
+        cEanTrib: z.string().trim().max(60).default("SEM GTIN"),
+        xProd: z.string().trim().min(1).max(300),
+        uCom: z.string().trim().max(20).default("UN"),
+        qCom: z.number().positive().max(100000),
+      })
+    )
+    .optional(),
 });
 
 const entrySessionBodySchema = aberturaSessaoSchema.extend({
@@ -82,11 +109,11 @@ export async function POST(request: Request) {
     }
   }
 
-  // Verificar chaves duplicadas no banco (cross-RLS com admin client)
+  // Verificar duplicidade de NF já em andamento/armazenada (permitindo vincular pré-cadastro AGUARDANDO_INICIO do XML)
   const keys = nfs.map((n) => n.chaveAcesso);
   const { data: existingNfs, error: dupCheckErr } = await admin
     .from("notas_fiscais")
-    .select("numero_nf, chave_acesso, status")
+    .select("id, numero_nf, chave_acesso, status")
     .in("chave_acesso", keys);
 
   if (dupCheckErr) {
@@ -96,19 +123,21 @@ export async function POST(request: Request) {
     );
   }
 
+  const preRegisteredByKey = new Map<string, string>();
   if (existingNfs && existingNfs.length > 0) {
-    const first = existingNfs[0] as {
-      numero_nf: string;
-      chave_acesso: string;
-      status: string;
-    };
-    return NextResponse.json(
-      {
-        ok: false,
-        message: `NF ${first.numero_nf} (chave ${first.chave_acesso.slice(-8)}) já está cadastrada no sistema com status ${first.status}.`,
-      },
-      { status: 409 }
-    );
+    for (const row of existingNfs) {
+      if (row.status === "AGUARDANDO_INICIO") {
+        preRegisteredByKey.set(String(row.chave_acesso), String(row.id));
+      } else {
+        return NextResponse.json(
+          {
+            ok: false,
+            message: `NF ${row.numero_nf} (chave ${String(row.chave_acesso).slice(-8)}) já está cadastrada no sistema com status ${row.status}.`,
+          },
+          { status: 409 }
+        );
+      }
+    }
   }
 
   const now = new Date().toISOString();
@@ -170,8 +199,35 @@ export async function POST(request: Request) {
     }
   }
 
-  // Inserir NFs e seus volumes
+  // Inserir ou vincular NFs pré-importadas via XML e seus volumes/itens
   for (const nf of nfs) {
+    const preId = preRegisteredByKey.get(nf.chaveAcesso);
+    if (preId) {
+      const { error: linkErr } = await admin
+        .from("notas_fiscais")
+        .update({
+          sessao_entrada_id: sessao.id,
+          status: "EM_CONFERENCIA",
+        })
+        .eq("id", preId);
+
+      if (linkErr) {
+        return NextResponse.json(
+          { ok: false, message: linkErr.message },
+          { status: 400 }
+        );
+      }
+      continue;
+    }
+
+    const derivedStatusConsulta =
+      nf.statusConsulta ??
+      (nf.origemDados === "PENDENTE_XML" || nf.origemDados === "PENDENTE_CONSULTA"
+        ? "PENDENTE_XML"
+        : nf.origemDados === "XML_UPLOAD" || nf.origemDados === "EXTERNAL_API"
+        ? "COMPLETA"
+        : "RESUMIDA");
+
     const { data: createdNf, error: nfErr } = await ctx.supabase
       .from("notas_fiscais")
       .insert({
@@ -188,6 +244,11 @@ export async function POST(request: Request) {
         destinatario_cidade: nf.destinatarioCidade,
         destinatario_uf: nf.destinatarioUf.toUpperCase().slice(0, 2),
         origem_dados: nf.origemDados,
+        status_consulta: derivedStatusConsulta,
+        data_emissao: nf.dataEmissao ?? null,
+        transportadora_cnpj: nf.transportadoraCnpj ?? null,
+        transportadora_nome: nf.transportadoraNome ?? null,
+        ds_transportes_consta_na_nota: nf.dsTransportesConstaNaNota ?? null,
         sessao_entrada_id: sessao.id,
         quantidade_volumes_esperada: nf.quantidadeVolumesEsperada,
         quantidade_volumes_conferida_entrada: 0,
@@ -207,6 +268,29 @@ export async function POST(request: Request) {
         },
         { status: 400 }
       );
+    }
+
+    if (nf.itens && nf.itens.length > 0) {
+      const { error: itemErr } = await ctx.supabase.from("nf_itens").insert(
+        nf.itens.map((it) => ({
+          nf_id: createdNf.id,
+          c_prod: it.cProd,
+          c_ean: it.cEan,
+          c_ean_trib: it.cEanTrib,
+          x_prod: it.xProd,
+          u_com: it.uCom,
+          q_com: it.qCom,
+          q_conferida: 0,
+          status: "PENDENTE",
+          ativo: true,
+        }))
+      );
+      if (itemErr) {
+        return NextResponse.json(
+          { ok: false, message: itemErr.message },
+          { status: 400 }
+        );
+      }
     }
 
     const volumeRows = nf.codigosVolumes.map((barcode, idx) => ({
