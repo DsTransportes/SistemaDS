@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useMemo, useState } from "react";
+import React, { useMemo, useRef, useState } from "react";
 import { useParams, useRouter } from "next/navigation";
 import {
   AlertTriangle,
@@ -8,6 +8,7 @@ import {
   ChevronDown,
   ChevronUp,
   Clock,
+  FileCode2,
   Flag,
   Lock,
   PlusCircle,
@@ -15,6 +16,7 @@ import {
   Truck,
   UserPlus,
   Users,
+  X,
   Zap,
 } from "lucide-react";
 import { AppShell } from "@/components/layout/AppShell";
@@ -40,7 +42,14 @@ import {
   playNfCompleteChime,
   playSuccessBeep,
 } from "@/lib/audio";
-import { formatDateTimeBR, formatPlate, getDocumentoFiscalInfo } from "@/lib/nfe-parser";
+import { parseNFeXml } from "@/lib/nfe/nf-data-provider";
+import {
+  buildValidNfeKey,
+  extractClean44KeyPostel,
+  formatDateTimeBR,
+  formatPlate,
+  getDocumentoFiscalInfo,
+} from "@/lib/nfe-parser";
 import { formatQtyCount, getNfProgressStats } from "@/lib/wms-progress";
 import type {
   ConferenciaCargaItem,
@@ -65,6 +74,9 @@ export default function BipagemEntradaPage() {
     addAuxiliary,
     scanBarcode,
     startPhaseTwoBipagem,
+    addMissingNfToEntrySession,
+    consultNfeKey,
+    importXmlFiles,
     confirmNfItemManually,
     attachUnknownBarcodeToPendingNf,
     finishEntrySession,
@@ -118,6 +130,9 @@ export default function BipagemEntradaPage() {
 
   const [reopening, setReopening] = useState(false);
   const [startingPhaseTwo, setStartingPhaseTwo] = useState(false);
+  const [showAddMissingNf, setShowAddMissingNf] = useState(false);
+  const [addingMissingNf, setAddingMissingNf] = useState(false);
+  const missingXmlInputRef = useRef<HTMLInputElement | null>(null);
   const [expandedNfIds, setExpandedNfIds] = useState<Record<string, boolean>>({});
   const [ambiguousModal, setAmbiguousModal] = useState<{
     code: string;
@@ -191,13 +206,158 @@ export default function BipagemEntradaPage() {
       });
     }
     opts.push({
-      label: "Item 9988 não localizado nas NFs",
+      label: "Item 9988 fora das NFs desta carga",
       code: "9988",
-      badge: "Não Localiz.",
+      badge: "Não Pertence",
       tone: "danger",
     });
     return opts;
   }, [sessionNfItens, sessionVolumes, sessionNfs]);
+
+  const missingNfSimOptions: SimulatedBarcodeOption[] = useMemo(() => {
+    const kExtra = buildValidNfeKey({
+      ufCode: "35",
+      aamm: "2612",
+      cnpj: "91234567000188",
+      serie: "001",
+      numeroNf: "000519099",
+      cNF: "99887766",
+    });
+    return [
+      {
+        label: "NF Faltante 519099 (Atlântica - 2 itens)",
+        code: kExtra,
+        badge: "44d",
+      },
+    ];
+  }, []);
+
+  const handleAddMissingNfKey = async (rawCode: string, method: MetodoLeitura) => {
+    if (!sessao || addingMissingNf) return;
+    const extracted = extractClean44KeyPostel(rawCode);
+    if (!extracted.ok) {
+      playErrorBuzz();
+      setLastBanner((prev) => ({
+        tone: "danger",
+        title: "Chave de NF Faltante Inválida",
+        detail: extracted.error,
+        key: (prev?.key ?? 0) + 1,
+      }));
+      return;
+    }
+    if (extracted.docInfo.modelo === "58") {
+      playSuccessBeep();
+      setLastBanner((prev) => ({
+        tone: "success",
+        title: `Manifesto (MDF-e) detectado`,
+        detail: "Para adicionar uma nota faltante nesta carga, bipar a chave de 44 dígitos da DANFE (NF-e 55) ou CT-e (57).",
+        key: (prev?.key ?? 0) + 1,
+      }));
+      return;
+    }
+
+    setAddingMissingNf(true);
+    try {
+      const consultRes = await consultNfeKey({
+        chaveAcesso: extracted.chaveLimpa,
+        allowMockPreset: method === "TESTE_SIMULADO",
+      });
+      if (!consultRes.ok) {
+        playErrorBuzz();
+        setLastBanner((prev) => ({
+          tone: "danger",
+          title: "Falha ao Consultar NF Faltante",
+          detail: consultRes.error,
+          key: (prev?.key ?? 0) + 1,
+        }));
+        return;
+      }
+
+      const addRes = await addMissingNfToEntrySession(sessao.id, consultRes.data);
+      if (!addRes.ok) {
+        playErrorBuzz();
+        setLastBanner((prev) => ({
+          tone: "danger",
+          title: "Não foi possível incluir a NF faltante",
+          detail: addRes.message || "Falha ao vincular nota à carga.",
+          key: (prev?.key ?? 0) + 1,
+        }));
+        return;
+      }
+
+      playSuccessBeep();
+      setShowAddMissingNf(false);
+      const count =
+        consultRes.data.itens && consultRes.data.itens.length > 0
+          ? consultRes.data.itens.reduce((s, it) => s + it.qCom, 0)
+          : consultRes.data.quantidadeVolumesEsperada;
+      setLastBanner((prev) => ({
+        tone: "success",
+        title: `NF ${consultRes.data.numeroNf} adicionada à carga!`,
+        detail: `Liberada para bipagem (0 de ${formatQtyCount(count)}). Retome a leitura dos itens abaixo.`,
+        key: (prev?.key ?? 0) + 1,
+      }));
+    } finally {
+      setAddingMissingNf(false);
+    }
+  };
+
+  const handleAddMissingXml = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    if (!sessao) return;
+    const fileList = e.target.files ? Array.from(e.target.files) : [];
+    e.target.value = "";
+    if (fileList.length === 0) return;
+
+    setAddingMissingNf(true);
+    try {
+      const importRes = await importXmlFiles(fileList);
+      let addedCount = 0;
+      const messages: string[] = [];
+
+      for (const parsedNf of importRes.parsedNfs) {
+        const res = await addMissingNfToEntrySession(sessao.id, parsedNf);
+        if (res.ok) {
+          addedCount++;
+        } else if (res.message) {
+          messages.push(res.message);
+        }
+      }
+
+      if (importRes.parsedNfs.length === 0 && fileList[0]) {
+        const local = parseNFeXml(await fileList[0].text(), {
+          companyCnpj: state.empresaConfig.cnpj,
+        });
+        if (local.ok) {
+          const res = await addMissingNfToEntrySession(sessao.id, local.data);
+          if (res.ok) addedCount++;
+        }
+      }
+
+      if (addedCount > 0) {
+        playSuccessBeep();
+        setShowAddMissingNf(false);
+        setLastBanner((prev) => ({
+          tone: "success",
+          title: `${addedCount} NF(s) XML incluída(s) na carga!`,
+          detail: "Os novos itens (0 de X) já estão prontos para bipagem.",
+          key: (prev?.key ?? 0) + 1,
+        }));
+      } else {
+        playErrorBuzz();
+        setLastBanner((prev) => ({
+          tone: "danger",
+          title: "Nenhuma nova NF incluída",
+          detail:
+            messages[0] ||
+            importRes.errors[0] ||
+            "Verifique se a nota já pertence à sessão ou se o XML é válido.",
+          key: (prev?.key ?? 0) + 1,
+        }));
+      }
+    } finally {
+      setAddingMissingNf(false);
+    }
+  };
 
   const applyScanOutcome = (
     res: Awaited<ReturnType<typeof scanBarcode>>,
@@ -228,7 +388,7 @@ export default function BipagemEntradaPage() {
           res.code === "DUPLICATE_SCAN"
             ? "BLOQUEIO ANTIFRAUDE — DUPLICIDADE"
             : res.code === "VOLUME_NOT_IN_SESSION"
-            ? "ITEM NÃO LOCALIZADO NAS NFs BIPADAS"
+            ? "ITEM NÃO PERTENCE ÀS NFs DESTA CARGA"
             : "LEITURA RECUSADA",
         detail: res.message,
         key: (prev?.key ?? 0) + 1,
@@ -611,13 +771,81 @@ export default function BipagemEntradaPage() {
         )}
 
         {!isFinished && !isPhaseOnePending && (
-          <BarcodeCameraScanner
-            title="Fase 2 — Câmera de Bipagem de Itens e Volumes"
-            subtitle="Busca antifalha (Etiqueta 1/6 → EAN → c_prod → Lote/Desc.) em todas as NFs da carga"
-            mode="VOLUME"
-            onDetected={(code, method) => void handleScan(code, method)}
-            simulatedOptions={simulatedOptions}
-          />
+          <div className="space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[#E2E8F0] bg-white px-4 py-2.5 text-xs">
+              <div className="flex items-center gap-2">
+                <span className="inline-flex h-6 w-6 items-center justify-center rounded-full bg-[#10B981] font-mono text-[11px] font-black text-white">
+                  ✓
+                </span>
+                <span className="font-semibold text-[#0B1C26]">
+                  Etapa 1 concluída ({sessionNfs.length} NF(s) na carga) •{" "}
+                  <strong className="text-[#007AC2]">
+                    Etapa 2 ativa: Bipagem de Itens/Volumes
+                  </strong>
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowAddMissingNf((v) => !v)}
+                className="inline-flex items-center gap-1 rounded-lg border border-[#0095EB]/35 bg-[#E6F4FD] px-2.5 py-1 text-[11px] font-bold text-[#007AC2] hover:bg-[#0095EB] hover:text-white transition"
+              >
+                {showAddMissingNf ? (
+                  <>
+                    <X className="h-3.5 w-3.5" />
+                    <span>Fechar inclusão de NF</span>
+                  </>
+                ) : (
+                  <>
+                    <PlusCircle className="h-3.5 w-3.5" />
+                    <span>+ Adicionar NF faltante</span>
+                  </>
+                )}
+              </button>
+            </div>
+
+            {showAddMissingNf ? (
+              <div className="rounded-2xl border-2 border-[#0095EB] bg-white p-3.5 space-y-3 shadow-xs">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <p className="text-xs font-bold text-[#0B1C26]">
+                    Incluir NF faltante nesta carga (sem perder as bipagens já feitas)
+                  </p>
+                  <button
+                    type="button"
+                    disabled={addingMissingNf}
+                    onClick={() => missingXmlInputRef.current?.click()}
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-[#0095EB]/30 bg-[#E6F4FD] px-3 py-1 text-[11px] font-bold text-[#007AC2] hover:bg-[#0095EB] hover:text-white"
+                  >
+                    <FileCode2 className="h-3.5 w-3.5" />
+                    <span>Importar XML (.xml)</span>
+                  </button>
+                  <input
+                    ref={missingXmlInputRef}
+                    type="file"
+                    accept=".xml,text/xml,application/xml"
+                    multiple
+                    className="hidden"
+                    onChange={(e) => void handleAddMissingXml(e)}
+                  />
+                </div>
+                <BarcodeCameraScanner
+                  title="Ler DANFE faltante (44 dígitos)"
+                  subtitle="Após ler ou importar a NF, a câmera retorna automaticamente à bipagem dos itens"
+                  mode="NFE_44"
+                  disabled={addingMissingNf}
+                  onDetected={(code, method) => void handleAddMissingNfKey(code, method)}
+                  simulatedOptions={missingNfSimOptions}
+                />
+              </div>
+            ) : (
+              <BarcodeCameraScanner
+                title="Etapa 2 — Câmera de Bipagem de Itens e Volumes"
+                subtitle="Busca automática (Etiqueta 1/6 → EAN → c_prod → Lote/Desc.) em todas as NFs da carga"
+                mode="VOLUME"
+                onDetected={(code, method) => void handleScan(code, method)}
+                simulatedOptions={simulatedOptions}
+              />
+            )}
+          </div>
         )}
 
         {lastBanner && (
@@ -779,17 +1007,26 @@ export default function BipagemEntradaPage() {
                   >
                     <div className="min-w-0 flex-1">
                       <div className="flex flex-wrap items-center gap-2">
+                        <span
+                          className={`rounded-lg px-2.5 py-0.5 font-mono text-xs sm:text-sm font-black ${
+                            stats.completed
+                              ? "bg-[#10B981] text-white"
+                              : stats.done > 0
+                              ? "bg-[#0095EB] text-white"
+                              : "bg-white border-2 border-[#0095EB] text-[#007AC2]"
+                          }`}
+                        >
+                          {counterLabel}
+                        </span>
                         {isCte && (
                           <span className="rounded bg-[#7C3AED] px-2 py-0.5 font-mono text-[10px] font-extrabold text-white">
                             CT-e
                           </span>
                         )}
                         <span className="font-mono text-sm font-bold text-[#0B1C26]">
-                          {isCte ? `CT-e ${nf.numeroNf}` : `NF ${nf.numeroNf}`}
-                        </span>
-                        <span className="rounded-full bg-[#E6F4FD] px-2.5 py-0.5 text-[11px] font-bold text-[#007AC2]">
-                          NF confirmada — {formatQtyCount(stats.expected)}{" "}
-                          {stats.unitLabel}
+                          {isCte
+                            ? `CT-e ${nf.numeroNf.replace(/^0+/, "") || nf.numeroNf}`
+                            : `NF ${nf.numeroNf.replace(/^0+/, "") || nf.numeroNf}`}
                         </span>
                         <NfStatusBadge status={nf.status} />
                         {(nf.origemDados === "PENDENTE_XML" ||
@@ -813,22 +1050,20 @@ export default function BipagemEntradaPage() {
                     </div>
 
                     <div className="flex items-center gap-2 shrink-0">
-                      <span
-                        className={`rounded-lg px-2.5 py-1 font-mono text-xs sm:text-sm font-black ${
-                          stats.completed
-                            ? "bg-[#10B981] text-white"
-                            : stats.done > 0
-                            ? "bg-[#0095EB] text-white"
-                            : "bg-white border border-[#E2E8F0] text-[#0B1C26]"
-                        }`}
-                      >
-                        {counterLabel}
-                      </span>
-                      <span className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-[#E2E8F0] bg-white text-[#64748B]">
+                      <span className="inline-flex items-center gap-1 rounded-lg border border-[#E2E8F0] bg-white px-2.5 py-1 text-[11px] font-bold text-[#007AC2]">
                         {isExpanded ? (
-                          <ChevronUp className="h-4 w-4" />
+                          <>
+                            <ChevronUp className="h-3.5 w-3.5" />
+                            <span>Recolher</span>
+                          </>
                         ) : (
-                          <ChevronDown className="h-4 w-4" />
+                          <>
+                            <ChevronDown className="h-3.5 w-3.5" />
+                            <span>
+                              Ver {nfItems.length > 0 ? nfItems.length : nfVols.length}{" "}
+                              linha(s)
+                            </span>
+                          </>
                         )}
                       </span>
                     </div>

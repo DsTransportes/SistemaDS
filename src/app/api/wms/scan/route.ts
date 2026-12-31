@@ -201,7 +201,7 @@ export async function POST(request: Request) {
       {
         ok: false,
         code: (r.code as ScanResult["code"]) || "VOLUME_NOT_IN_SESSION",
-        message: r.message || `Item ${barcodeClean} não localizado nas NFs bipadas`,
+        message: r.message || `Item ${barcodeClean} não pertence às NFs desta carga`,
       } satisfies ScanResult,
       { status: r.code === "DUPLICATE_SCAN" ? 409 : 400 }
     );

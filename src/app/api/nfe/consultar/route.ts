@@ -14,6 +14,144 @@ import {
 } from "@/lib/supabase/api-helpers";
 import type { NFeParsedData, ParsedNFeItemInput } from "@/types/wms";
 
+async function persistEtapa1NfInSupabase(params: {
+  admin: ReturnType<typeof import("@/lib/supabase/server").createWmsAdminClient>;
+  actor: NonNullable<Awaited<ReturnType<typeof ensureSupabaseApiContext>> extends infer R ? (R extends { ok: true; ctx: infer C } ? (C extends { currentUser: infer U } ? U : never) : never) : never>;
+  nf: NFeParsedData;
+  existingNf: Record<string, unknown> | null;
+}): Promise<string | null> {
+  const { admin, actor, nf, existingNf } = params;
+  const derivedStatusConsulta =
+    nf.statusConsulta ??
+    (nf.origemDados === "PENDENTE_XML" || nf.origemDados === "PENDENTE_CONSULTA"
+      ? "PENDENTE_XML"
+      : nf.origemDados === "XML_UPLOAD" || nf.origemDados === "EXTERNAL_API"
+      ? "COMPLETA"
+      : "RESUMIDA");
+
+  if (existingNf) {
+    const nfId = String(existingNf.id);
+    if (
+      String(existingNf.status ?? "") === "AGUARDANDO_INICIO" &&
+      ["PENDENTE_XML", "PENDENTE_CONSULTA"].includes(String(existingNf.origem_dados ?? "")) &&
+      !["PENDENTE_XML", "PENDENTE_CONSULTA"].includes(nf.origemDados)
+    ) {
+      await admin
+        .from("notas_fiscais")
+        .update({
+          emitente_razao_social: nf.emitenteRazaoSocial,
+          emitente_nome_fantasia: nf.emitenteNomeFantasia ?? null,
+          emitente_cnpj: nf.emitenteCnpj,
+          destinatario_nome: nf.destinatarioNome,
+          destinatario_documento: nf.destinatarioDocumento,
+          destinatario_cidade: nf.destinatarioCidade,
+          destinatario_uf: nf.destinatarioUf.toUpperCase().slice(0, 2),
+          origem_dados: nf.origemDados,
+          status_consulta: derivedStatusConsulta,
+          quantidade_volumes_esperada: nf.quantidadeVolumesEsperada,
+        })
+        .eq("id", nfId);
+
+      if (nf.itens && nf.itens.length > 0) {
+        const { count } = await admin
+          .from("nf_itens")
+          .select("id", { count: "exact", head: true })
+          .eq("nf_id", nfId)
+          .eq("ativo", true);
+        if (!count || count === 0) {
+          await admin.from("nf_itens").insert(
+            nf.itens.map((it) => ({
+              nf_id: nfId,
+              c_prod: it.cProd,
+              c_ean: it.cEan,
+              c_ean_trib: it.cEanTrib,
+              x_prod: it.xProd,
+              u_com: it.uCom,
+              q_com: it.qCom,
+              lote: it.lote ?? null,
+              q_conferida: 0,
+              status: "PENDENTE",
+              ativo: true,
+            }))
+          );
+        }
+      }
+    }
+    return nfId;
+  }
+
+  const { data: createdNf, error: insErr } = await admin
+    .from("notas_fiscais")
+    .insert({
+      chave_acesso: nf.chaveAcesso,
+      numero_nf: nf.numeroNf,
+      serie: nf.serie,
+      uf_emitente: nf.ufEmitente.toUpperCase().slice(0, 2),
+      aamm_emissao: nf.aammEmissao,
+      emitente_razao_social: nf.emitenteRazaoSocial,
+      emitente_nome_fantasia: nf.emitenteNomeFantasia ?? null,
+      emitente_cnpj: nf.emitenteCnpj,
+      destinatario_nome: nf.destinatarioNome,
+      destinatario_documento: nf.destinatarioDocumento,
+      destinatario_cidade: nf.destinatarioCidade,
+      destinatario_uf: nf.destinatarioUf.toUpperCase().slice(0, 2),
+      origem_dados: nf.origemDados,
+      status_consulta: derivedStatusConsulta,
+      data_emissao: nf.dataEmissao ?? null,
+      transportadora_cnpj: nf.transportadoraCnpj ?? null,
+      transportadora_nome: nf.transportadoraNome ?? null,
+      ds_transportes_consta_na_nota: nf.dsTransportesConstaNaNota ?? null,
+      sessao_entrada_id: null,
+      quantidade_volumes_esperada: nf.quantidadeVolumesEsperada,
+      quantidade_volumes_conferida_entrada: 0,
+      quantidade_volumes_conferida_saida: 0,
+      status: "AGUARDANDO_INICIO",
+      ativo: true,
+    })
+    .select("id")
+    .single();
+
+  if (insErr || !createdNf) return null;
+
+  if (nf.itens && nf.itens.length > 0) {
+    await admin.from("nf_itens").insert(
+      nf.itens.map((it) => ({
+        nf_id: createdNf.id,
+        c_prod: it.cProd,
+        c_ean: it.cEan,
+        c_ean_trib: it.cEanTrib,
+        x_prod: it.xProd,
+        u_com: it.uCom,
+        q_com: it.qCom,
+        lote: it.lote ?? null,
+        q_conferida: 0,
+        status: "PENDENTE",
+        ativo: true,
+      }))
+    );
+  }
+
+  await admin.from("volumes").insert(
+    nf.codigosVolumes.map((barcode, idx) => ({
+      nota_fiscal_id: createdNf.id,
+      numero_sequencial: idx + 1,
+      codigo_barras: barcode.toUpperCase(),
+      descricao_etiqueta: `Volume ${idx + 1}/${nf.quantidadeVolumesEsperada} — NF ${nf.numeroNf}`,
+      ativo: true,
+    }))
+  );
+
+  await writeServerAuditLog(admin, actor, {
+    categoria: "OPERACAO",
+    acao: "NF_IDENTIFICADA_ETAPA1",
+    tabelaAfetada: "notas_fiscais",
+    registroId: String(createdNf.id),
+    detalhes: `NF ${nf.numeroNf} (${nf.origemDados}) identificada na Etapa 1 com ${nf.itens?.length ?? 0} item(ns) salvos em nf_itens (q_conferida = 0).`,
+  });
+
+  return String(createdNf.id);
+}
+
 export async function GET() {
   return NextResponse.json({
     ok: true,
@@ -106,7 +244,7 @@ export async function POST(request: Request) {
           .order("numero_sequencial", { ascending: true }),
         admin
           .from("nf_itens")
-          .select("c_prod, c_ean, c_ean_trib, x_prod, u_com, q_com")
+          .select("c_prod, c_ean, c_ean_trib, x_prod, u_com, q_com, lote")
           .eq("nf_id", existingNf.id)
           .eq("ativo", true)
           .order("criado_em", { ascending: true }),
@@ -119,6 +257,7 @@ export async function POST(request: Request) {
         xProd: String(r.x_prod ?? ""),
         uCom: String(r.u_com ?? "UN"),
         qCom: Number(r.q_com ?? 1),
+        lote: r.lote ? String(r.lote) : null,
       }));
 
       const dataFromDb: NFeParsedData = {
@@ -235,11 +374,61 @@ export async function POST(request: Request) {
         return NextResponse.json({
           ok: true,
           fonte: "INFOSIMPLES",
-          data: ext,
+          data: { ...ext, nfExistenteId: existingNf ? String(existingNf.id) : await persistEtapa1NfInSupabase({ admin, actor: ctx.currentUser, nf: ext, existingNf: null }) },
           integrationStatus,
         });
       }
     }
+
+    // Fallback opcional em Supabase quando em modo mock
+    if (
+      body.allowMockPreset &&
+      integrationStatus.providerMode === "mock" &&
+      !body.simulateFailure
+    ) {
+      const mockRes = parseNfeAccessKey(check.chaveLimpa, {
+        simulateLookupFailure: false,
+      });
+      if (mockRes.ok) {
+        const mockData: NFeParsedData = {
+          ...mockRes.data,
+          origemDados: "MOCK",
+          statusConsulta: "RESUMIDA",
+        };
+        const persistedId = await persistEtapa1NfInSupabase({
+          admin,
+          actor: ctx.currentUser,
+          nf: mockData,
+          existingNf: (existingNf as Record<string, unknown> | null) ?? null,
+        });
+        return NextResponse.json({
+          ok: true,
+          fonte: "MOCK",
+          data: { ...mockData, nfExistenteId: persistedId },
+          integrationStatus,
+        });
+      }
+    }
+
+    const pendingFallback = buildPendingXmlFallback(check.chaveLimpa);
+    if (!pendingFallback.ok) {
+      return NextResponse.json(
+        { ok: false, error: pendingFallback.error },
+        { status: 422 }
+      );
+    }
+    const persistedId = await persistEtapa1NfInSupabase({
+      admin,
+      actor: ctx.currentUser,
+      nf: pendingFallback.data,
+      existingNf: (existingNf as Record<string, unknown> | null) ?? null,
+    });
+    return NextResponse.json({
+      ok: true,
+      fonte: "PENDENTE_XML",
+      data: { ...pendingFallback.data, nfExistenteId: persistedId },
+      integrationStatus,
+    });
   } else if (integrationStatus.externalApiActive && !body.simulateFailure) {
     // Em modo prototype também consulta Infosimples no servidor caso NFE_API_KEY esteja configurada
     const ext = await queryInfosimplesNfe({

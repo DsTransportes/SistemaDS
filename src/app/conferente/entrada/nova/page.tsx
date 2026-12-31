@@ -272,7 +272,7 @@ export default function NovaEntradaPage() {
       return;
     }
     playSuccessBeep();
-    setScannedNfs((prev) => [data, ...prev]);
+    setScannedNfs((prev) => [...prev, data]);
     const docInfo = getDocumentoFiscalInfo(data.chaveAcesso);
     const docLabel = docInfo.tipo === "CTE" ? `CT-e ${data.numeroNf}` : `NF ${data.numeroNf}`;
     const isPendente =
@@ -299,12 +299,16 @@ export default function NovaEntradaPage() {
     rawCode: string,
     method: MetodoLeitura = "CAMERA"
   ) => {
-    const extracted = extractClean44KeyPostel(rawCode);
+      const extracted = extractClean44KeyPostel(rawCode);
     if (!extracted.ok) {
       playErrorBuzz();
+      const phaseMsg =
+        !extracted.hasExcessDigits && extracted.rawDigitsCount < 44
+          ? `Etapa 1 ativa (Somente NFs): item/etiqueta "${rawCode}" não permitido nesta etapa. Conclua as NFs para bipar itens na Etapa 2.`
+          : extracted.error;
       setScanFeedback((prev) => ({
         type: "error",
-        text: extracted.error,
+        text: phaseMsg,
         key: (prev?.key ?? 0) + 1,
       }));
       return;
@@ -364,7 +368,7 @@ export default function NovaEntradaPage() {
       await runLaborIllusionSequence(NFE_READ_STEPS.length, setNfeStepIdx, 120);
 
       const importRes = await importXmlFiles(fileList);
-      let addedToSession = 0;
+      const newlyAdded: NFeParsedData[] = [];
 
       for (const parsedNf of importRes.parsedNfs) {
         const existingInDb = state.notasFiscais.find(
@@ -372,12 +376,16 @@ export default function NovaEntradaPage() {
         );
         if (
           (!existingInDb || existingInDb.status === "AGUARDANDO_INICIO") &&
-          !scannedNfs.some((s) => s.chaveAcesso === parsedNf.chaveAcesso)
+          !scannedNfs.some((s) => s.chaveAcesso === parsedNf.chaveAcesso) &&
+          !newlyAdded.some((s) => s.chaveAcesso === parsedNf.chaveAcesso)
         ) {
-          setScannedNfs((prev) => [parsedNf, ...prev]);
-          addedToSession++;
+          newlyAdded.push(parsedNf);
         }
       }
+      if (newlyAdded.length > 0) {
+        setScannedNfs((prev) => [...prev, ...newlyAdded]);
+      }
+      const addedToSession = newlyAdded.length;
 
       if (importRes.parsedNfs.length === 0 && fileList[0]) {
         const fallbackLocal = parseNFeXml(await fileList[0].text(), {
@@ -833,6 +841,7 @@ export default function NovaEntradaPage() {
             <div className="space-y-2.5">
               {scannedNfs.map((nf) => {
                 const isCte = getDocumentoFiscalInfo(nf.chaveAcesso).tipo === "CTE";
+                const shortNfNum = nf.numeroNf.replace(/^0+/, "") || nf.numeroNf;
                 const totalItensUn =
                   nf.itens && nf.itens.length > 0
                     ? nf.itens.reduce((s, it) => s + it.qCom, 0)
@@ -882,13 +891,14 @@ export default function NovaEntradaPage() {
                               CT-e
                             </span>
                           )}
-                          <span className="rounded-md bg-[#0B1C26] px-2 py-0.5 font-mono font-bold text-[#00B4D8]">
-                            {isCte ? `CT-e ${nf.numeroNf}` : `NF ${nf.numeroNf}`}
-                          </span>
-                          <span className="inline-flex items-center gap-1 rounded-full bg-[#D1FAE5] px-2.5 py-0.5 font-bold text-[#065F46]">
-                            <CheckCircle2 className="h-3 w-3 text-[#10B981]" />
-                            {isCte ? "CT-e confirmado" : "NF confirmada"} —{" "}
-                            {itemCountLabel}
+                          <span className="inline-flex items-center gap-1.5 rounded-full bg-[#D1FAE5] px-3 py-0.5 font-bold text-[#065F46]">
+                            <CheckCircle2 className="h-3.5 w-3.5 text-[#10B981]" />
+                            <span>
+                              {isCte
+                                ? `CT-e ${shortNfNum} confirmado`
+                                : `NF ${shortNfNum} confirmada`}{" "}
+                              — {itemCountLabel}
+                            </span>
                           </span>
                           <span
                             className={`rounded-md px-2 py-0.5 text-[10px] font-semibold ${

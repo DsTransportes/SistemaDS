@@ -916,7 +916,7 @@ export function processAtomicScan(
           result: {
             ok: false,
             code: "VOLUME_NOT_IN_SESSION",
-            message: `Item ${rawCodeClean || params.itemId} não localizado nas NFs bipadas`,
+            message: `Item ${rawCodeClean || params.itemId} não pertence às NFs desta carga`,
           },
           nextState: state,
         };
@@ -946,7 +946,7 @@ export function processAtomicScan(
           result: {
             ok: false,
             code: "VOLUME_NOT_IN_SESSION",
-            message: `Item ${rawCodeClean} não localizado nas NFs bipadas`,
+            message: `Item ${rawCodeClean} não pertence às NFs desta carga`,
           },
           nextState: state,
         };
@@ -988,7 +988,7 @@ export function processAtomicScan(
           result: {
             ok: false,
             code: "VOLUME_NOT_IN_SESSION",
-            message: `Item ${rawCodeClean} não localizado nas NFs bipadas`,
+            message: `Item ${rawCodeClean} não pertence às NFs desta carga`,
           },
           nextState: state,
         };
@@ -1297,7 +1297,7 @@ export function processAtomicScan(
           result: {
             ok: false,
             code: "VOLUME_NOT_IN_SESSION",
-            message: `Item ${rawCodeClean} não localizado nas NFs bipadas`,
+            message: `Item ${rawCodeClean} não pertence às NFs desta carga`,
           },
           nextState: {
             ...state,
@@ -1310,7 +1310,7 @@ export function processAtomicScan(
               atorNome: actor.nome,
               atorCodigo: actor.codigoPessoal,
               atorPerfil: actor.perfil,
-              detalhes: `Item ${rawCodeClean} não localizado nas NFs bipadas (sessão ${sessao.codigoSessao}).`,
+              detalhes: `Item ${rawCodeClean} não pertence às NFs desta carga (sessão ${sessao.codigoSessao}).`,
               dadosNovos: {
                 codigoLido: rawCodeClean,
                 codigoNormalizado: normCode,
@@ -1342,7 +1342,7 @@ export function processAtomicScan(
         code: "VOLUME_NOT_IN_SESSION",
         message:
           sessao.tipoOperacao === "ENTRADA"
-            ? `Item ${labelErr} não localizado nas NFs bipadas`
+            ? `Item ${labelErr} não pertence às NFs desta carga`
             : "Item não pertence a esta NF",
       },
       nextState: {
@@ -1356,7 +1356,7 @@ export function processAtomicScan(
           atorNome: actor.nome,
           atorCodigo: actor.codigoPessoal,
           atorPerfil: actor.perfil,
-          detalhes: `Código ${labelErr} rejeitado na sessão ${sessao.codigoSessao} (${sessao.tipoOperacao}): não localizado nas NFs bipadas.`,
+          detalhes: `Código ${labelErr} rejeitado na sessão ${sessao.codigoSessao} (${sessao.tipoOperacao}): não pertence às NFs desta carga.`,
           dadosNovos: { codigoBarras: labelErr, sessao: sessao.codigoSessao },
         }),
       },
@@ -2647,6 +2647,244 @@ export function importXmlNfeBatchState(
       nfItens: nextNfItens,
       volumes: nextVolumes,
       auditoriaLogs: nextLogs,
+    },
+  };
+}
+
+export function preRegisterConsultedNfeState(
+  state: WmsStoreState,
+  actor: Usuario,
+  parsed: NFeParsedData
+): WmsStoreState {
+  const existing = state.notasFiscais.find(
+    (n) => n.chaveAcesso === parsed.chaveAcesso && n.ativo
+  );
+  const ts = nowISO();
+
+  if (existing) {
+    if (
+      existing.status === "AGUARDANDO_INICIO" &&
+      (existing.origemDados === "PENDENTE_XML" ||
+        existing.origemDados === "PENDENTE_CONSULTA" ||
+        existing.statusConsulta === "PENDENTE_XML") &&
+      parsed.origemDados !== "PENDENTE_XML" &&
+      parsed.origemDados !== "PENDENTE_CONSULTA"
+    ) {
+      const hasItems = state.nfItens.some(
+        (i) => i.nfId === existing.id && i.ativo
+      );
+      const extraItems: NfItem[] =
+        !hasItems && parsed.itens
+          ? parsed.itens.map((it) => ({
+              id: makeId("nfi"),
+              nfId: existing.id,
+              cProd: it.cProd,
+              cEan: it.cEan,
+              cEanTrib: it.cEanTrib,
+              xProd: it.xProd,
+              uCom: it.uCom,
+              qCom: it.qCom,
+              lote: it.lote ?? null,
+              qConferida: 0,
+              status: "PENDENTE",
+              confirmadoManual: false,
+              ativo: true,
+            }))
+          : [];
+      return {
+        ...state,
+        notasFiscais: state.notasFiscais.map((n) =>
+          n.id === existing.id
+            ? {
+                ...n,
+                emitenteRazaoSocial: parsed.emitenteRazaoSocial,
+                emitenteNomeFantasia: parsed.emitenteNomeFantasia ?? null,
+                destinatarioNome: parsed.destinatarioNome,
+                destinatarioDocumento: parsed.destinatarioDocumento,
+                destinatarioCidade: parsed.destinatarioCidade,
+                destinatarioUf: parsed.destinatarioUf,
+                origemDados: parsed.origemDados,
+                statusConsulta: parsed.statusConsulta ?? "RESUMIDA",
+                quantidadeVolumesEsperada: parsed.quantidadeVolumesEsperada,
+                atualizadoEm: ts,
+              }
+            : n
+        ),
+        nfItens: [...state.nfItens, ...extraItems],
+      };
+    }
+    return state;
+  }
+
+  const nfId = makeId("nf");
+  const newNf: NotaFiscal = {
+    id: nfId,
+    chaveAcesso: parsed.chaveAcesso,
+    numeroNf: parsed.numeroNf,
+    serie: parsed.serie,
+    ufEmitente: parsed.ufEmitente,
+    aammEmissao: parsed.aammEmissao,
+    emitenteRazaoSocial: parsed.emitenteRazaoSocial,
+    emitenteNomeFantasia: parsed.emitenteNomeFantasia ?? null,
+    emitenteCnpj: parsed.emitenteCnpj,
+    destinatarioNome: parsed.destinatarioNome,
+    destinatarioDocumento: parsed.destinatarioDocumento,
+    destinatarioCidade: parsed.destinatarioCidade,
+    destinatarioUf: parsed.destinatarioUf,
+    origemDados: parsed.origemDados,
+    statusConsulta:
+      parsed.statusConsulta ??
+      (parsed.origemDados === "PENDENTE_XML" ? "PENDENTE_XML" : "RESUMIDA"),
+    dataEmissao: parsed.dataEmissao ?? null,
+    transportadoraCnpj: parsed.transportadoraCnpj ?? null,
+    transportadoraNome: parsed.transportadoraNome ?? null,
+    dsTransportesConstaNaNota: parsed.dsTransportesConstaNaNota ?? null,
+    sessaoEntradaId: null,
+    quantidadeVolumesEsperada: parsed.quantidadeVolumesEsperada,
+    quantidadeVolumesConferidaEntrada: 0,
+    quantidadeVolumesConferidaSaida: 0,
+    status: "AGUARDANDO_INICIO",
+    ativo: true,
+    criadoEm: ts,
+    atualizadoEm: ts,
+  };
+
+  const newItems: NfItem[] = (parsed.itens ?? []).map((it) => ({
+    id: makeId("nfi"),
+    nfId,
+    cProd: it.cProd,
+    cEan: it.cEan,
+    cEanTrib: it.cEanTrib,
+    xProd: it.xProd,
+    uCom: it.uCom,
+    qCom: it.qCom,
+    lote: it.lote ?? null,
+    qConferida: 0,
+    status: "PENDENTE",
+    confirmadoManual: false,
+    ativo: true,
+  }));
+
+  const newVols: VolumeNF[] = parsed.codigosVolumes.map((barcode, idx) => ({
+    id: makeId("vol"),
+    notaFiscalId: nfId,
+    numeroSequencial: idx + 1,
+    codigoBarras: barcode.toUpperCase(),
+    descricaoEtiqueta: `Volume ${idx + 1}/${parsed.quantidadeVolumesEsperada} — NF ${parsed.numeroNf}`,
+    conferidoEntrada: false,
+    conferidoSaida: false,
+    ativo: true,
+  }));
+
+  return {
+    ...state,
+    notasFiscais: [newNf, ...state.notasFiscais],
+    nfItens: [...state.nfItens, ...newItems],
+    volumes: [...newVols, ...state.volumes],
+    auditoriaLogs: appendAuditLog(state, {
+      categoria: "OPERACAO",
+      acao: "NF_IDENTIFICADA_ETAPA1",
+      tabelaAfetada: "notas_fiscais",
+      registroId: nfId,
+      atorId: actor.id,
+      atorNome: actor.nome,
+      atorCodigo: actor.codigoPessoal,
+      atorPerfil: actor.perfil,
+      detalhes: `NF ${parsed.numeroNf} (${parsed.origemDados}) identificada na Etapa 1 com ${newItems.length} item(ns) gravados em nf_itens.`,
+    }),
+  };
+}
+
+export function appendNfToEntrySessionState(
+  state: WmsStoreState,
+  actor: Usuario,
+  params: { sessaoId: string; nf: NFeParsedData }
+): { ok: true; nextState: WmsStoreState } | { ok: false; message: string } {
+  const sessao = state.sessoes.find(
+    (s) => s.id === params.sessaoId && s.ativo && s.tipoOperacao === "ENTRADA"
+  );
+  if (!sessao) return { ok: false, message: "Sessão de entrada não encontrada." };
+  if (sessao.status !== "ABERTA" && sessao.status !== "EM_CONFERENCIA") {
+    return { ok: false, message: "Conferência já fechada." };
+  }
+
+  const parsed = params.nf;
+  const existing = state.notasFiscais.find(
+    (n) => n.chaveAcesso === parsed.chaveAcesso && n.ativo
+  );
+  const ts = nowISO();
+
+  if (existing) {
+    if (existing.sessaoEntradaId === sessao.id) {
+      return { ok: false, message: `NF ${existing.numeroNf} já está vinculada a esta carga.` };
+    }
+    if (existing.status !== "AGUARDANDO_INICIO") {
+      return { ok: false, message: `NF ${existing.numeroNf} já consta registrada no sistema (${existing.status}).` };
+    }
+    return {
+      ok: true,
+      nextState: {
+        ...state,
+        notasFiscais: state.notasFiscais.map((n) =>
+          n.id === existing.id
+            ? {
+                ...n,
+                sessaoEntradaId: sessao.id,
+                motoristaEntrada: sessao.motoristaNome,
+                placaEntrada: sessao.placaVeiculo,
+                conferenteEntradaResumo: `${actor.nome} (${actor.codigoPessoal})`,
+                status: "EM_CONFERENCIA",
+                atualizadoEm: ts,
+              }
+            : n
+        ),
+        auditoriaLogs: appendAuditLog(state, {
+          categoria: "OPERACAO",
+          acao: "NF_ADICIONADA_APOS_ETAPA1",
+          tabelaAfetada: "notas_fiscais",
+          registroId: existing.id,
+          atorId: actor.id,
+          atorNome: actor.nome,
+          atorCodigo: actor.codigoPessoal,
+          atorPerfil: actor.perfil,
+          detalhes: `NF ${parsed.numeroNf} adicionada à sessão ${sessao.codigoSessao} pelo botão "+ Adicionar NF faltante".`,
+        }),
+      },
+    };
+  }
+
+  const baseState = preRegisterConsultedNfeState(state, actor, parsed);
+  const created = baseState.notasFiscais.find(
+    (n) => n.chaveAcesso === parsed.chaveAcesso && n.ativo
+  )!;
+  return {
+    ok: true,
+    nextState: {
+      ...baseState,
+      notasFiscais: baseState.notasFiscais.map((n) =>
+        n.id === created.id
+          ? {
+              ...n,
+              sessaoEntradaId: sessao.id,
+              motoristaEntrada: sessao.motoristaNome,
+              placaEntrada: sessao.placaVeiculo,
+              conferenteEntradaResumo: `${actor.nome} (${actor.codigoPessoal})`,
+              status: "EM_CONFERENCIA",
+              atualizadoEm: ts,
+            }
+          : n
+      ),
+      auditoriaLogs: appendAuditLog(baseState, {
+        categoria: "OPERACAO",
+        acao: "NF_ADICIONADA_APOS_ETAPA1",
+        tabelaAfetada: "notas_fiscais",
+        registroId: created.id,
+        atorId: actor.id,
+        atorNome: actor.nome,
+        atorCodigo: actor.codigoPessoal,
+        atorPerfil: actor.perfil,
+        detalhes: `NF ${parsed.numeroNf} adicionada à sessão ${sessao.codigoSessao} via "+ Adicionar NF faltante".`,
+      }),
     },
   };
 }

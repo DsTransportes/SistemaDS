@@ -23,6 +23,7 @@ import { DEFAULT_EMPRESA_CONFIG } from "@/lib/supabase/mappers";
 import { validarChaveNFe } from "@/lib/nfe/nf-data-provider";
 import {
   addAuxiliaryToSession,
+  appendNfToEntrySessionState,
   authenticateUser,
   authorizeNfsForDispatch,
   confirmAdminStorageAndDeadline,
@@ -32,6 +33,7 @@ import {
   createPendingNFVolumesForUnknownBarcode,
   finalizeEntrySession,
   importXmlNfeBatchState,
+  preRegisterConsultedNfeState,
   processAtomicScan,
   removeCargaItemWithAdminAuth,
   reopenEntrySession as reopenEntrySessionEngine,
@@ -138,6 +140,10 @@ interface WmsContextValue {
   ) => Promise<ScanResult>;
   startPhaseTwoBipagem: (
     sessaoId: string
+  ) => Promise<{ ok: boolean; message?: string }>;
+  addMissingNfToEntrySession: (
+    sessaoId: string,
+    nf: NFeParsedData
   ) => Promise<{ ok: boolean; message?: string }>;
   attachUnknownBarcodeToPendingNf: (
     sessaoId: string,
@@ -901,6 +907,28 @@ export function WmsProvider({ children }: { children: React.ReactNode }) {
     [dataMode, currentUser, state, persistAndBroadcast, refreshSupabaseState]
   );
 
+  const addMissingNfToEntrySession = useCallback(
+    async (sessaoId: string, nf: NFeParsedData) => {
+      if (!currentUser) return { ok: false, message: "Não autenticado." };
+
+      if (dataMode === "supabase") {
+        const { data } = await callApiJson<{ ok: boolean; message?: string }>(
+          "/api/wms/sessions/add-nf",
+          { sessaoId, nf }
+        );
+        if (!data.ok) return { ok: false, message: data.message };
+        await refreshSupabaseState();
+        return { ok: true };
+      }
+
+      const res = appendNfToEntrySessionState(state, currentUser, { sessaoId, nf });
+      if (!res.ok) return { ok: false, message: res.message };
+      persistAndBroadcast(res.nextState);
+      return { ok: true };
+    },
+    [dataMode, currentUser, state, persistAndBroadcast, refreshSupabaseState]
+  );
+
   const attachUnknownBarcodeToPendingNf = useCallback(
     async (sessaoId: string, notaFiscalId: string, codigoBarras: string) => {
       if (!currentUser) return { ok: false, message: "Não autenticado." };
@@ -1457,6 +1485,11 @@ export function WmsProvider({ children }: { children: React.ReactNode }) {
 
       if (dataMode === "supabase") {
         await refreshSupabaseState();
+      } else if (currentUser) {
+        const updated = preRegisterConsultedNfeState(state, currentUser, data.data);
+        if (updated !== state) {
+          persistAndBroadcast(updated);
+        }
       }
 
       return {
@@ -1465,7 +1498,13 @@ export function WmsProvider({ children }: { children: React.ReactNode }) {
         data: data.data,
       };
     },
-    [dataMode, state.notasFiscais, state.nfItens, state.volumes, refreshSupabaseState]
+    [
+      dataMode,
+      currentUser,
+      state,
+      persistAndBroadcast,
+      refreshSupabaseState,
+    ]
   );
 
   const importXmlFiles = useCallback(
@@ -1583,6 +1622,7 @@ export function WmsProvider({ children }: { children: React.ReactNode }) {
       addAuxiliary,
       scanBarcode,
       startPhaseTwoBipagem,
+      addMissingNfToEntrySession,
       attachUnknownBarcodeToPendingNf,
       retryPendingNfLookup,
       finishEntrySession,
@@ -1619,6 +1659,7 @@ export function WmsProvider({ children }: { children: React.ReactNode }) {
       addAuxiliary,
       scanBarcode,
       startPhaseTwoBipagem,
+      addMissingNfToEntrySession,
       attachUnknownBarcodeToPendingNf,
       retryPendingNfLookup,
       finishEntrySession,

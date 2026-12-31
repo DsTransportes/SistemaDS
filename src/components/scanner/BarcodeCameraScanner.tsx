@@ -123,13 +123,17 @@ export function BarcodeCameraScanner({
       if (mode === "NFE_44") {
         const extracted = extractClean44KeyPostel(raw);
         if (!extracted.ok) {
+          const phaseError =
+            !extracted.hasExcessDigits && extracted.rawDigitsCount < 44
+              ? `Etapa 1 ativa (Somente NFs): código com ${extracted.rawDigitsCount} dígito(s) ignorado. Conclua as NFs para bipar itens na Etapa 2.`
+              : extracted.error;
           const isSameCameraError =
             method === "CAMERA" &&
-            lastErrorRef.current.msg === extracted.error &&
+            lastErrorRef.current.msg === phaseError &&
             now - lastErrorRef.current.at < 2200;
           if (!isSameCameraError) {
-            lastErrorRef.current = { msg: extracted.error, at: now };
-            setKeyWarning(extracted.error);
+            lastErrorRef.current = { msg: phaseError, at: now };
+            setKeyWarning(phaseError);
             if (!isScannerMuted()) {
               playErrorBuzz();
             }
