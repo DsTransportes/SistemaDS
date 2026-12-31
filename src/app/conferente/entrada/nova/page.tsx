@@ -30,7 +30,11 @@ import {
 import { ShakeFeedback, TactileButton } from "@/components/ux/TactileButton";
 import { playErrorBuzz, playSuccessBeep } from "@/lib/audio";
 import { parseNFeXml } from "@/lib/nfe/nf-data-provider";
-import { buildValidNfeKey } from "@/lib/nfe-parser";
+import {
+  buildValidNfeKey,
+  extractClean44KeyPostel,
+  getDocumentoFiscalInfo,
+} from "@/lib/nfe-parser";
 import {
   normalizeDriverNamePostel,
   normalizePlatePostel,
@@ -50,6 +54,13 @@ const NFE_READ_STEPS = [
 export default function NovaEntradaPage() {
   const router = useRouter();
   const xmlInputRef = useRef<HTMLInputElement | null>(null);
+  const motoristaInputRef = useRef<HTMLInputElement | null>(null);
+  const [mdfeAlert, setMdfeAlert] = useState<{
+    chaveAcesso: string;
+    numeroMdfe: string;
+    serie: string;
+    cnpj: string;
+  } | null>(null);
   const {
     state,
     resolveAuxiliaryCandidate,
@@ -146,10 +157,41 @@ export default function NovaEntradaPage() {
       numeroNf: "000519003",
       cNF: "45678912",
     });
+    const kCte = buildValidNfeKey({
+      ufCode: "35",
+      aamm: "2612",
+      cnpj: "12345678000190",
+      modelo: "57",
+      serie: "001",
+      numeroNf: "000012450",
+      cNF: "23456789",
+    });
+    const kMdfe = buildValidNfeKey({
+      ufCode: "35",
+      aamm: "2612",
+      cnpj: "12345678000190",
+      modelo: "58",
+      serie: "001",
+      numeroNf: "000003210",
+      cNF: "34567891",
+    });
     return [
       { label: "DANFE NF 519001 (MetalPaulista - 4 vols)", code: k1, badge: "44d" },
       { label: "DANFE NF 519002 (Vale Verde - 3 vols)", code: k2, badge: "44d" },
       { label: "DANFE NF 519003 (TechPack - 5 vols)", code: k3, badge: "44d" },
+      { label: "CT-e 000012450 (DACTE Modelo 57)", code: kCte, badge: "CT-e" },
+      { label: "MDF-e 000003210 (Manifesto Modelo 58)", code: kMdfe, badge: "MDF-e" },
+      {
+        label: "QR + NF 519001 (54 dígitos → Postel extrai 44d)",
+        code: `99120https://qr?p=${k1}|2|1|98`,
+        badge: "Postel",
+      },
+      {
+        label: "QR Code sem chave válida (52 dígitos → Aviso)",
+        code: "9182736450192837465019283746501928374650192837465012",
+        badge: "QR Erro",
+        tone: "danger",
+      },
       {
         label: "Testar Chave Inválida (DV errado)",
         code: `${k1.slice(0, 43)}9`,
@@ -202,17 +244,24 @@ export default function NovaEntradaPage() {
     }
     playSuccessBeep();
     setScannedNfs((prev) => [data, ...prev]);
+    const docInfo = getDocumentoFiscalInfo(data.chaveAcesso);
+    const docLabel = docInfo.tipo === "CTE" ? `CT-e ${data.numeroNf}` : `NF ${data.numeroNf}`;
     const isPendente =
       data.origemDados === "PENDENTE_XML" ||
       data.origemDados === "PENDENTE_CONSULTA" ||
       data.statusConsulta === "PENDENTE_XML";
     setScanFeedback((prev) => ({
       type: "success",
-      text: isPendente
-        ? `NF ${data.numeroNf} salva como PENDENTE_XML (sem XML/API ativa — descarga liberada na doca).`
-        : fonteLabel === "BANCO_XML" || existingInDb?.status === "AGUARDANDO_INICIO"
-        ? `NF ${data.numeroNf} carregada do XML no banco (${data.itens?.length ?? 0} item(ns), ${data.quantidadeVolumesEsperada} vols).`
-        : `NF ${data.numeroNf} destrinchada com sucesso (${data.itens?.length ?? 0} item(ns), ${data.quantidadeVolumesEsperada} vols).`,
+      text:
+        docInfo.tipo === "CTE"
+          ? `${docLabel} vinculado à carga (DACTE modelo 57${
+              isPendente ? " — descarga liberada na doca" : ""
+            }).`
+          : isPendente
+          ? `${docLabel} salva como PENDENTE_XML (sem XML/API ativa — descarga liberada na doca).`
+          : fonteLabel === "BANCO_XML" || existingInDb?.status === "AGUARDANDO_INICIO"
+          ? `${docLabel} carregada do XML no banco (${data.itens?.length ?? 0} item(ns), ${data.quantidadeVolumesEsperada} vols).`
+          : `${docLabel} destrinchada com sucesso (${data.itens?.length ?? 0} item(ns), ${data.quantidadeVolumesEsperada} vols).`,
       key: (prev?.key ?? 0) + 1,
     }));
   };
@@ -221,12 +270,41 @@ export default function NovaEntradaPage() {
     rawCode: string,
     method: MetodoLeitura = "CAMERA"
   ) => {
+    const extracted = extractClean44KeyPostel(rawCode);
+    if (!extracted.ok) {
+      playErrorBuzz();
+      setScanFeedback((prev) => ({
+        type: "error",
+        text: extracted.error,
+        key: (prev?.key ?? 0) + 1,
+      }));
+      return;
+    }
+
+    if (extracted.docInfo.modelo === "58") {
+      playSuccessBeep();
+      setScanFeedback(null);
+      const k = extracted.chaveLimpa;
+      const rawCnpj = k.slice(6, 20);
+      setMdfeAlert({
+        chaveAcesso: k,
+        numeroMdfe: k.slice(25, 34),
+        serie: k.slice(22, 25),
+        cnpj: rawCnpj.replace(
+          /^(\d{2})(\d{3})(\d{3})(\d{4})(\d{2})$/,
+          "$1.$2.$3/$4-$5"
+        ),
+      });
+      return;
+    }
+
+    setMdfeAlert(null);
     setProcessingNfe(true);
     setScanFeedback(null);
     try {
       await runLaborIllusionSequence(NFE_READ_STEPS.length, setNfeStepIdx, 140);
       const res = await consultNfeKey({
-        chaveAcesso: rawCode,
+        chaveAcesso: extracted.chaveLimpa,
         simulateFailure: simulateLookupFailure,
         allowMockPreset: method === "TESTE_SIMULADO",
       });
@@ -379,6 +457,7 @@ export default function NovaEntradaPage() {
                 Nome do Motorista *
               </label>
               <input
+                ref={motoristaInputRef}
                 type="text"
                 value={motoristaNome}
                 onChange={(e) => setMotoristaNome(e.target.value)}
@@ -516,6 +595,65 @@ export default function NovaEntradaPage() {
             />
           )}
 
+          {mdfeAlert && !processingNfe && (
+            <div
+              role="status"
+              className="rounded-xl border border-[#F59E0B]/60 bg-[#FEF3C7] p-4 text-xs text-[#92400E] shadow-xs space-y-2.5"
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2 font-bold text-[#0B1C26]">
+                  <span className="rounded-md bg-[#F59E0B] px-2 py-0.5 font-mono text-[10px] font-black text-white">
+                    MDF-e • 58
+                  </span>
+                  <span>
+                    DAMDFE nº {mdfeAlert.numeroMdfe} (Série {mdfeAlert.serie}) • CNPJ{" "}
+                    {mdfeAlert.cnpj}
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setMdfeAlert(null)}
+                  className="text-[11px] font-bold text-[#92400E] underline hover:text-[#0B1C26]"
+                >
+                  Dispensar
+                </button>
+              </div>
+              <p className="font-semibold text-[#0B1C26]">
+                Manifesto (MDF-e) detectado — ele agrupa várias notas. Deseja cadastrar
+                os dados da carga/motorista/placa ou bipar as DANFEs individuais?
+              </p>
+              <div className="flex flex-wrap gap-2 pt-0.5">
+                <TactileButton
+                  type="button"
+                  onClick={() => {
+                    motoristaInputRef.current?.scrollIntoView({
+                      behavior: "smooth",
+                      block: "center",
+                    });
+                    motoristaInputRef.current?.focus();
+                  }}
+                  className="inline-flex items-center gap-1.5 rounded-lg bg-[#0B1C26] px-3 py-1.5 text-[11px] font-bold text-white hover:bg-[#132A38]"
+                >
+                  <span>Cadastrar Carga / Motorista / Placa</span>
+                </TactileButton>
+                <TactileButton
+                  type="button"
+                  onClick={() => {
+                    setMdfeAlert(null);
+                    setScanFeedback((prev) => ({
+                      type: "success",
+                      text: "MDF-e reconhecido. Aponte a câmera para o código de barras de 44 dígitos das DANFEs individuais (modelo 55) ou CT-es (modelo 57).",
+                      key: (prev?.key ?? 0) + 1,
+                    }));
+                  }}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-[#0095EB]/40 bg-white px-3 py-1.5 text-[11px] font-bold text-[#007AC2] hover:bg-[#E6F4FD]"
+                >
+                  <span>Bipar DANFEs Individuais (NF-e 55)</span>
+                </TactileButton>
+              </div>
+            </div>
+          )}
+
           {scanFeedback && !processingNfe && (
             <ShakeFeedback shakeKey={scanFeedback.type === "error" ? scanFeedback.key : "ok"}>
               <div
@@ -565,10 +703,21 @@ export default function NovaEntradaPage() {
                   className="rounded-xl border border-[#E2E8F0] bg-[#F4F7F9] p-3.5 text-xs space-y-2"
                 >
                   <div className="flex flex-wrap items-center justify-between gap-2">
-                    <div className="flex items-center gap-2">
-                      <span className="rounded-md bg-[#0B1C26] px-2 py-0.5 font-mono font-bold text-[#00B4D8]">
-                        NF {nf.numeroNf}
-                      </span>
+                    <div className="flex flex-wrap items-center gap-2">
+                      {getDocumentoFiscalInfo(nf.chaveAcesso).tipo === "CTE" ? (
+                        <>
+                          <span className="rounded-md bg-[#7C3AED] px-2 py-0.5 font-mono text-[10px] font-extrabold text-white">
+                            CT-e
+                          </span>
+                          <span className="rounded-md bg-[#0B1C26] px-2 py-0.5 font-mono font-bold text-[#00B4D8]">
+                            CT-e {nf.numeroNf}
+                          </span>
+                        </>
+                      ) : (
+                        <span className="rounded-md bg-[#0B1C26] px-2 py-0.5 font-mono font-bold text-[#00B4D8]">
+                          NF {nf.numeroNf}
+                        </span>
+                      )}
                       <span
                         className={`rounded-md px-2 py-0.5 text-[11px] font-semibold ${
                           nf.origemDados === "PENDENTE_XML" ||

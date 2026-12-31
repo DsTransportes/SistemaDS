@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { sanitizeDigits } from "@/lib/nfe-parser";
+import { extractClean44KeyPostel } from "@/lib/nfe-parser";
 import {
   normalizeCnpjPostel,
   normalizeDriverNamePostel,
@@ -38,8 +38,19 @@ export const aberturaSessaoSchema = z.object({
 
 export const nfeChaveSchema = z
   .string()
-  .transform((v) => sanitizeDigits(sanitizeBarcodeOrKeyPostel(v)))
-  .refine((v) => v.length === 44, "A chave da NF-e deve conter 44 dígitos.");
+  .transform((v) => {
+    const extracted = extractClean44KeyPostel(v);
+    return extracted.ok ? extracted.chaveLimpa : v.replace(/\D/g, "");
+  })
+  .refine(
+    (v) => v.length === 44 && extractClean44KeyPostel(v).ok,
+    (v) => ({
+      message:
+        v.length >= 45
+          ? "Leia apenas o código de barras da chave, sem o QR Code"
+          : "A chave do documento fiscal deve conter 44 dígitos válidos pelo Módulo 11.",
+    })
+  );
 
 export const bipagemBaseSchema = z.object({
   sessaoId: z.string().min(1, "Sessão inválida."),

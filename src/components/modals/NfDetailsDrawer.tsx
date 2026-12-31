@@ -27,6 +27,7 @@ import {
   formatDateBR,
   formatDateTimeBR,
   formatPlate,
+  getDocumentoFiscalInfo,
 } from "@/lib/nfe-parser";
 import { matchesPostelSearch } from "@/lib/postel";
 import type {
@@ -224,11 +225,18 @@ export function NfDetailsDrawer({
               <div className="flex items-start justify-between gap-3">
                 <div className="space-y-2 min-w-0">
                   <div className="flex flex-wrap items-center gap-2">
+                    {getDocumentoFiscalInfo(nf.chaveAcesso).tipo === "CTE" && (
+                      <span className="rounded bg-[#7C3AED] px-2 py-0.5 font-mono text-[11px] font-extrabold text-white">
+                        CT-e
+                      </span>
+                    )}
                     <span
                       id="nf-details-title"
                       className="font-mono text-lg font-black text-white"
                     >
-                      NF {nf.numeroNf}
+                      {getDocumentoFiscalInfo(nf.chaveAcesso).tipo === "CTE"
+                        ? `CT-e ${nf.numeroNf}`
+                        : `NF ${nf.numeroNf}`}
                     </span>
                     <span className="rounded bg-[#132A38] px-2 py-0.5 font-mono text-[11px] font-semibold text-[#00B4D8]">
                       Série {nf.serie}

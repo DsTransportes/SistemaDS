@@ -57,6 +57,157 @@ export function formatCNPJ(digits: string): string {
   return `${clean.slice(0, 2)}.${clean.slice(2, 5)}.${clean.slice(5, 8)}/${clean.slice(8, 12)}-${clean.slice(12, 14)}`;
 }
 
+export interface DocumentoFiscalInfo {
+  modelo: string;
+  tipo: "NFE" | "CTE" | "MDFE" | "OUTRO";
+  badge: string;
+  descricao: string;
+}
+
+/**
+ * Identifica o modelo fiscal pelas posições 21 e 22 da chave de 44 dígitos (índices 20..22):
+ * - 55 -> NF-e (DANFE)
+ * - 57 -> CT-e (DACTE)
+ * - 58 -> MDF-e (DAMDFE)
+ */
+export function getDocumentoFiscalInfo(modeloOuChave: string): DocumentoFiscalInfo {
+  const raw = sanitizeDigits(modeloOuChave);
+  const modelo = raw.length === 44 ? raw.slice(20, 22) : raw.padStart(2, "0").slice(0, 2);
+
+  if (modelo === "55") {
+    return {
+      modelo: "55",
+      tipo: "NFE",
+      badge: "NF-e",
+      descricao: "NF-e (DANFE)",
+    };
+  }
+  if (modelo === "57") {
+    return {
+      modelo: "57",
+      tipo: "CTE",
+      badge: "CT-e",
+      descricao: "CT-e (DACTE)",
+    };
+  }
+  if (modelo === "58") {
+    return {
+      modelo: "58",
+      tipo: "MDFE",
+      badge: "MDF-e",
+      descricao: "MDF-e (DAMDFE)",
+    };
+  }
+  return {
+    modelo,
+    tipo: "OUTRO",
+    badge: `Doc ${modelo}`,
+    descricao: `Documento Fiscal Modelo ${modelo}`,
+  };
+}
+
+export function isValidNfeCandidateWindow(candidate: string): boolean {
+  if (candidate.length !== 44) return false;
+  const uf = candidate.slice(0, 2);
+  if (!UF_BY_CODE[uf]) return false;
+  const month = Number(candidate.slice(4, 6));
+  if (month < 1 || month > 12) return false;
+  const dvInformed = Number(candidate[43]);
+  const dvExpected = calculateNfeCheckDigit(candidate.slice(0, 43));
+  return dvInformed === dvExpected;
+}
+
+/**
+ * Lei de Postel na leitura da chave de acesso:
+ * 1) Limpa tudo que não for dígito numérico (`replace(/\D/g, '')`) antes de contar.
+ * 2) Se vier com 45+ dígitos por ruído de leitura/OCR ou QR Code adjacente, extrai a janela
+ *    de 44 dígitos válida pelo Módulo 11 (priorizando modelos fiscais 55, 57, 58).
+ * 3) Caso não encontre janela válida em 45+ dígitos, instrui claramente o usuário.
+ */
+export function extractClean44KeyPostel(rawInput: string):
+  | {
+      ok: true;
+      chaveLimpa: string;
+      extractedFromNoise: boolean;
+      rawDigitsCount: number;
+      docInfo: DocumentoFiscalInfo;
+    }
+  | {
+      ok: false;
+      rawDigitsCount: number;
+      hasExcessDigits: boolean;
+      error: string;
+    } {
+  const digits = sanitizeBarcodeOrKeyPostel(rawInput).replace(/\D/g, "");
+
+  if (digits.length < 44) {
+    return {
+      ok: false,
+      rawDigitsCount: digits.length,
+      hasExcessDigits: false,
+      error: `Chave inválida (${digits.length}/44 dígitos). Aponte apenas para o código de barras da chave (44 dígitos).`,
+    };
+  }
+
+  if (digits.length === 44) {
+    const dvInformed = Number(digits[43]);
+    const dvExpected = calculateNfeCheckDigit(digits.slice(0, 43));
+    if (dvInformed !== dvExpected) {
+      return {
+        ok: false,
+        rawDigitsCount: 44,
+        hasExcessDigits: false,
+        error: `Dígito verificador (Módulo 11) inválido: esperado ${dvExpected}, lido ${dvInformed}.`,
+      };
+    }
+    return {
+      ok: true,
+      chaveLimpa: digits,
+      extractedFromNoise: false,
+      rawDigitsCount: 44,
+      docInfo: getDocumentoFiscalInfo(digits),
+    };
+  }
+
+  // 45+ dígitos (ruído de QR Code / texto adjacente de OCR): buscar janela de 44 dígitos válida pelo Módulo 11
+  const knownModels = new Set(["55", "57", "58"]);
+  for (let i = 0; i <= digits.length - 44; i++) {
+    const candidate = digits.slice(i, i + 44);
+    if (
+      knownModels.has(candidate.slice(20, 22)) &&
+      isValidNfeCandidateWindow(candidate)
+    ) {
+      return {
+        ok: true,
+        chaveLimpa: candidate,
+        extractedFromNoise: true,
+        rawDigitsCount: digits.length,
+        docInfo: getDocumentoFiscalInfo(candidate),
+      };
+    }
+  }
+
+  for (let i = 0; i <= digits.length - 44; i++) {
+    const candidate = digits.slice(i, i + 44);
+    if (isValidNfeCandidateWindow(candidate)) {
+      return {
+        ok: true,
+        chaveLimpa: candidate,
+        extractedFromNoise: true,
+        rawDigitsCount: digits.length,
+        docInfo: getDocumentoFiscalInfo(candidate),
+      };
+    }
+  }
+
+  return {
+    ok: false,
+    rawDigitsCount: digits.length,
+    hasExcessDigits: true,
+    error: "Leia apenas o código de barras da chave, sem o QR Code",
+  };
+}
+
 export function calculateNfeCheckDigit(first43: string): number {
   let weight = 2;
   let sum = 0;
@@ -144,33 +295,22 @@ export function parseNfeAccessKey(
   rawKey: string,
   options?: { simulateLookupFailure?: boolean; defaultFallbackVolumes?: number }
 ): { ok: true; data: NFeParsedData } | { ok: false; error: string } {
-  const key = sanitizeDigits(sanitizeBarcodeOrKeyPostel(rawKey));
-
-  if (key.length !== 44) {
-    return {
-      ok: false,
-      error: `Chave NF-e inválida (${key.length}/44 dígitos). A leitura exige exatamente 44 dígitos numéricos.`,
-    };
+  const extracted = extractClean44KeyPostel(rawKey);
+  if (!extracted.ok) {
+    return { ok: false, error: extracted.error };
   }
 
+  const key = extracted.chaveLimpa;
   const ufCode = key.slice(0, 2);
   const aamm = key.slice(2, 6);
   const cnpjDigits = key.slice(6, 20);
   const modelo = key.slice(20, 22);
   const serie = String(Number(key.slice(22, 25)));
   const numeroNf = key.slice(25, 34);
-  const dvInformed = Number(key[43]);
-  const dvExpected = calculateNfeCheckDigit(key.slice(0, 43));
-
-  if (dvInformed !== dvExpected) {
-    return {
-      ok: false,
-      error: `Dígito verificador (DV) da chave NF-e inválido (esperado ${dvExpected}, lido ${dvInformed}).`,
-    };
-  }
 
   const ufEmitente = UF_BY_CODE[ufCode] ?? "SP";
   const emitenteCnpj = formatCNPJ(cnpjDigits);
+  const isCte = modelo === "57";
 
   if (options?.simulateLookupFailure) {
     const qty = Math.max(1, options.defaultFallbackVolumes ?? 2);
@@ -190,11 +330,15 @@ export function parseNfeAccessKey(
         modelo,
         serie,
         numeroNf,
-        emitenteRazaoSocial: `Pendente de consulta (CNPJ ${emitenteCnpj})`,
-        emitenteNomeFantasia: null,
-        destinatarioNome: "Pendente de consulta",
+        emitenteRazaoSocial: isCte
+          ? `CT-e DACTE — Transportador (CNPJ ${emitenteCnpj})`
+          : `Pendente de consulta (CNPJ ${emitenteCnpj})`,
+        emitenteNomeFantasia: isCte ? `CT-e ${numeroNf}` : null,
+        destinatarioNome: isCte
+          ? "Conhecimento de Transporte vinculado à carga"
+          : "Pendente de consulta",
         destinatarioDocumento: "Pendente de consulta",
-        destinatarioCidade: "Pendente de consulta",
+        destinatarioCidade: isCte ? "Carga Vinculada" : "Pendente de consulta",
         destinatarioUf: ufEmitente,
         quantidadeVolumesEsperada: qty,
         codigosVolumes,

@@ -20,7 +20,8 @@ import {
   runLaborIllusionSequence,
 } from "@/components/ux/LaborIllusionProgress";
 import { TactileButton, triggerHapticTap } from "@/components/ux/TactileButton";
-import { isScannerMuted, setScannerMuted } from "@/lib/audio";
+import { isScannerMuted, playErrorBuzz, setScannerMuted } from "@/lib/audio";
+import { extractClean44KeyPostel } from "@/lib/nfe-parser";
 import { sanitizeBarcodeOrKeyPostel } from "@/lib/postel";
 import type { MetodoLeitura } from "@/types/wms";
 
@@ -110,11 +111,58 @@ export function BarcodeCameraScanner({
     setCameraActive(false);
   }, [releaseMediaTracks]);
 
+  const [keyWarning, setKeyWarning] = useState<string | null>(null);
+  const lastErrorRef = useRef<{ msg: string; at: number }>({ msg: "", at: 0 });
+
   const emitCode = useCallback(
     (raw: string, method: MetodoLeitura) => {
       const clean = sanitizeBarcodeOrKeyPostel(raw);
       if (!clean) return;
       const now = Date.now();
+
+      if (mode === "NFE_44") {
+        const extracted = extractClean44KeyPostel(raw);
+        if (!extracted.ok) {
+          const isSameCameraError =
+            method === "CAMERA" &&
+            lastErrorRef.current.msg === extracted.error &&
+            now - lastErrorRef.current.at < 2200;
+          if (!isSameCameraError) {
+            lastErrorRef.current = { msg: extracted.error, at: now };
+            setKeyWarning(extracted.error);
+            if (!isScannerMuted()) {
+              playErrorBuzz();
+            }
+          }
+          // Se vier de digitação manual, OCR ou botão simulado, envia para a tela exibir também no banner principal
+          if (method !== "CAMERA") {
+            triggerHapticTap(15);
+            onDetectedRef.current(clean, method);
+          }
+          return;
+        }
+
+        const cleanKey = extracted.chaveLimpa;
+        setKeyWarning(null);
+        if (
+          method === "CAMERA" &&
+          lastScanRef.current.code === cleanKey &&
+          now - lastScanRef.current.at < 1400
+        ) {
+          return;
+        }
+        if (extracted.extractedFromNoise) {
+          setOcrMessage(
+            `Lei de Postel: ${extracted.rawDigitsCount} dígitos recebidos → chave ${extracted.docInfo.badge} de 44 dígitos extraída automaticamente.`
+          );
+        }
+        lastScanRef.current = { code: cleanKey, at: now };
+        triggerHapticTap(15);
+        onDetectedRef.current(cleanKey, method);
+        return;
+      }
+
+      setKeyWarning(null);
       if (
         method === "CAMERA" &&
         lastScanRef.current.code === clean &&
@@ -126,7 +174,7 @@ export function BarcodeCameraScanner({
       triggerHapticTap(15);
       onDetectedRef.current(clean, method);
     },
-    []
+    [mode]
   );
 
   const startCamera = useCallback(async () => {
@@ -309,10 +357,20 @@ export function BarcodeCameraScanner({
 
       const normalized = sanitizeBarcodeOrKeyPostel(text);
       if (mode === "NFE_44") {
-        const match44 = normalized.replace(/\D/g, "").match(/\d{44}/);
-        if (match44) {
-          setOcrMessage(`OCR extraiu chave 44 dígitos: ${match44[0]}`);
-          emitCode(match44[0], "OCR_IMAGEM");
+        const extracted = extractClean44KeyPostel(text);
+        if (extracted.ok) {
+          setOcrMessage(
+            extracted.extractedFromNoise
+              ? `OCR + Postel: chave ${extracted.docInfo.badge} de 44 dígitos extraída de ${extracted.rawDigitsCount} dígitos.`
+              : `OCR extraiu chave ${extracted.docInfo.badge} de 44 dígitos: ${extracted.chaveLimpa}`
+          );
+          emitCode(extracted.chaveLimpa, "OCR_IMAGEM");
+          return;
+        }
+        if (extracted.hasExcessDigits) {
+          setKeyWarning(extracted.error);
+          setOcrMessage(extracted.error);
+          emitCode(normalized, "OCR_IMAGEM");
           return;
         }
       } else {
@@ -414,6 +472,22 @@ export function BarcodeCameraScanner({
         </div>
       </div>
 
+      {keyWarning && (
+        <div
+          role="alert"
+          className="flex items-center justify-between gap-2 border-b border-[#EF4444]/40 bg-[#FEE2E2] px-4 py-2.5 text-xs font-bold text-[#991B1B]"
+        >
+          <span>{keyWarning}</span>
+          <button
+            type="button"
+            onClick={() => setKeyWarning(null)}
+            className="shrink-0 rounded px-1.5 py-0.5 text-[11px] font-extrabold text-[#991B1B] hover:bg-[#EF4444]/15"
+          >
+            Fechar
+          </button>
+        </div>
+      )}
+
       {/* Área da Câmera / Visor */}
       <div className="relative bg-[#0B1C26]">
         <video
@@ -435,7 +509,7 @@ export function BarcodeCameraScanner({
               />
               <span className="absolute -bottom-6 left-1/2 -translate-x-1/2 whitespace-nowrap rounded-md bg-[#0B1C26]/95 px-2.5 py-0.5 text-[11px] font-medium text-[#E6F4FD]">
                 {mode === "NFE_44"
-                  ? "Aponte para o código de barras da DANFE (44 dígitos)"
+                  ? "Aponte apenas para o código de barras da chave (44 dígitos, sem QR Code)"
                   : "Aponte para a etiqueta do volume (foco contínuo ativo)"}
               </span>
             </div>
@@ -556,7 +630,7 @@ export function BarcodeCameraScanner({
             onChange={(e) => setManualCode(e.target.value)}
             placeholder={
               mode === "NFE_44"
-                ? "Digite ou cole os 44 dígitos da NF-e..."
+                ? "Digite ou cole os 44 dígitos (NF-e 55, CT-e 57 ou MDF-e 58)..."
                 : "Código da etiqueta danificada (ex.: DS-512840-03)"
             }
             className="h-9 flex-1 min-w-[200px] rounded-xl border border-[#E2E8F0] bg-white px-3 font-mono text-xs text-[#0B1C26] outline-none focus:border-[#0095EB]"

@@ -1,9 +1,11 @@
 import { XMLParser } from "fast-xml-parser";
 import {
-  calculateNfeCheckDigit,
+  extractClean44KeyPostel,
   formatCNPJ,
+  getDocumentoFiscalInfo,
   parseNfeAccessKey,
   sanitizeDigits,
+  type DocumentoFiscalInfo,
 } from "@/lib/nfe-parser";
 import { sanitizeBarcodeOrKeyPostel } from "@/lib/postel";
 import type {
@@ -21,41 +23,35 @@ export function validarChaveNFe(rawInput: string):
   | {
       valid: true;
       chaveLimpa: string;
+      extractedFromNoise: boolean;
       ufCode: string;
       aamm: string;
       cnpjEmitente: string;
       modelo: string;
+      docInfo: DocumentoFiscalInfo;
       serie: string;
       numeroNf: string;
     }
-  | { valid: false; error: string } {
-  const cleaned = sanitizeBarcodeOrKeyPostel(rawInput);
-  const digits = sanitizeDigits(cleaned);
-
-  if (digits.length !== 44) {
+  | { valid: false; hasExcessDigits: boolean; error: string } {
+  const extracted = extractClean44KeyPostel(rawInput);
+  if (!extracted.ok) {
     return {
       valid: false,
-      error: `Chave NF-e inválida (${digits.length}/44 dígitos). A chave deve possuir exatamente 44 dígitos numéricos.`,
+      hasExcessDigits: extracted.hasExcessDigits,
+      error: extracted.error,
     };
   }
 
-  const dvInformed = Number(digits[43]);
-  const dvExpected = calculateNfeCheckDigit(digits.slice(0, 43));
-
-  if (dvInformed !== dvExpected) {
-    return {
-      valid: false,
-      error: `Dígito verificador (Módulo 11) inválido: esperado ${dvExpected}, lido ${dvInformed}.`,
-    };
-  }
-
+  const digits = extracted.chaveLimpa;
   return {
     valid: true,
     chaveLimpa: digits,
+    extractedFromNoise: extracted.extractedFromNoise,
     ufCode: digits.slice(0, 2),
     aamm: digits.slice(2, 6),
     cnpjEmitente: digits.slice(6, 20),
     modelo: digits.slice(20, 22),
+    docInfo: getDocumentoFiscalInfo(digits),
     serie: String(Number(digits.slice(22, 25))),
     numeroNf: digits.slice(25, 34),
   };
@@ -268,16 +264,23 @@ export function buildPendingXmlFallback(rawChave: string):
   });
   if (!base.ok) return base;
 
+  const isCte = base.data.modelo === "57";
+
   return {
     ok: true,
     data: {
       ...base.data,
-      emitenteRazaoSocial: `Pendente XML (CNPJ ${base.data.emitenteCnpj})`,
-      destinatarioNome: "Pendente de XML",
-      destinatarioDocumento: "Pendente de XML",
-      destinatarioCidade: "Pendente de XML",
+      emitenteRazaoSocial: isCte
+        ? `CT-e DACTE (CNPJ ${base.data.emitenteCnpj})`
+        : `Pendente XML (CNPJ ${base.data.emitenteCnpj})`,
+      emitenteNomeFantasia: isCte ? `CT-e ${base.data.numeroNf}` : null,
+      destinatarioNome: isCte
+        ? "Conhecimento de Transporte vinculado à carga"
+        : "Pendente de XML",
+      destinatarioDocumento: isCte ? base.data.emitenteCnpj : "Pendente de XML",
+      destinatarioCidade: isCte ? "Carga Vinculada" : "Pendente de XML",
       origemDados: "PENDENTE_XML",
-      statusConsulta: "PENDENTE_XML",
+      statusConsulta: isCte ? "RESUMIDA" : "PENDENTE_XML",
       itens: [],
     },
   };

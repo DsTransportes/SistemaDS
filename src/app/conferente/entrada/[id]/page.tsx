@@ -37,7 +37,7 @@ import {
   playNfCompleteChime,
   playSuccessBeep,
 } from "@/lib/audio";
-import { formatDateTimeBR, formatPlate } from "@/lib/nfe-parser";
+import { formatDateTimeBR, formatPlate, getDocumentoFiscalInfo } from "@/lib/nfe-parser";
 import type {
   ConferenciaCargaItem,
   MetodoLeitura,
@@ -611,8 +611,15 @@ export default function BipagemEntradaPage() {
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <div>
                       <div className="flex flex-wrap items-center gap-2">
+                        {getDocumentoFiscalInfo(nf.chaveAcesso).tipo === "CTE" && (
+                          <span className="rounded bg-[#7C3AED] px-2 py-0.5 font-mono text-[10px] font-extrabold text-white">
+                            CT-e
+                          </span>
+                        )}
                         <span className="font-mono text-sm font-bold text-[#0B1C26]">
-                          NF {nf.numeroNf}
+                          {getDocumentoFiscalInfo(nf.chaveAcesso).tipo === "CTE"
+                            ? `CT-e ${nf.numeroNf}`
+                            : `NF ${nf.numeroNf}`}
                         </span>
                         <NfStatusBadge status={nf.status} />
                         {(nf.origemDados === "PENDENTE_XML" ||

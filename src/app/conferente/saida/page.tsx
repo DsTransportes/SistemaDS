@@ -19,6 +19,7 @@ import {
 } from "@/components/providers/WmsProvider";
 import { NfStatusBadge } from "@/components/ui/StatusBadge";
 import { ShakeFeedback, TactileButton } from "@/components/ux/TactileButton";
+import { getDocumentoFiscalInfo } from "@/lib/nfe-parser";
 import {
   normalizeDriverNamePostel,
   normalizePlatePostel,
@@ -258,8 +259,15 @@ export default function ConferenciaSaidaIndexPage() {
                         )}
                         <div>
                           <div className="flex flex-wrap items-center gap-2">
+                            {getDocumentoFiscalInfo(nf.chaveAcesso).tipo === "CTE" && (
+                              <span className="rounded bg-[#7C3AED] px-2 py-0.5 font-mono text-[10px] font-extrabold text-white">
+                                CT-e
+                              </span>
+                            )}
                             <span className="font-mono text-sm font-bold text-[#0B1C26]">
-                              NF {nf.numeroNf}
+                              {getDocumentoFiscalInfo(nf.chaveAcesso).tipo === "CTE"
+                                ? `CT-e ${nf.numeroNf}`
+                                : `NF ${nf.numeroNf}`}
                             </span>
                             <NfStatusBadge status={nf.status} />
                           </div>
