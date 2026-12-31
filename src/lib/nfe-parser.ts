@@ -249,9 +249,10 @@ interface CatalogPreset {
   destinatarioCidade: string;
   destinatarioUf: string;
   quantidadeVolumesEsperada: number;
+  itens: NonNullable<NFeParsedData["itens"]>;
 }
 
-// Base simulada realista para destrinchamento de NFs no protótipo
+// Base simulada realista para destrinchamento de NFs no protótipo (incluindo itens e lote para fluxo em 2 fases)
 const SIMULATED_SEFAZ_CATALOG: Record<string, CatalogPreset> = {
   "12345678000190": {
     emitenteRazaoSocial: "INDÚSTRIA METALÚRGICA PAULISTA LTDA",
@@ -260,7 +261,45 @@ const SIMULATED_SEFAZ_CATALOG: Record<string, CatalogPreset> = {
     destinatarioDocumento: "33.412.890/0001-44",
     destinatarioCidade: "Curitiba",
     destinatarioUf: "PR",
-    quantidadeVolumesEsperada: 4,
+    quantidadeVolumesEsperada: 6,
+    itens: [
+      {
+        cProd: "4556",
+        cEan: "7891234504556",
+        cEanTrib: "7891234504556",
+        xProd: "Conector Estrutural Aço Inox 4556",
+        uCom: "CX",
+        qCom: 2,
+        lote: "LOT-MP26A",
+      },
+      {
+        cProd: "MP-2010",
+        cEan: "7891234502010",
+        cEanTrib: "7891234502010",
+        xProd: "Perfil Galvanizado Reforçado 2m",
+        uCom: "PC",
+        qCom: 2,
+        lote: "LOT-MP26B",
+      },
+      {
+        cProd: "MP-3090",
+        cEan: "SEM GTIN",
+        cEanTrib: "SEM GTIN",
+        xProd: "Kit Fixação Sextavado M12 (Sem GTIN)",
+        uCom: "KT",
+        qCom: 1,
+        lote: "LOT-MP26C",
+      },
+      {
+        cProd: "MP-4100",
+        cEan: "7891234504100",
+        cEanTrib: "7891234504100",
+        xProd: "Suporte Angular Zincado Pesado",
+        uCom: "CX",
+        qCom: 1,
+        lote: "LOT-MP26D",
+      },
+    ],
   },
   "45987123000115": {
     emitenteRazaoSocial: "DISTRIBUIDORA ALIMENTOS VALE VERDE LTDA",
@@ -269,7 +308,36 @@ const SIMULATED_SEFAZ_CATALOG: Record<string, CatalogPreset> = {
     destinatarioDocumento: "21.908.345/0002-18",
     destinatarioCidade: "Campinas",
     destinatarioUf: "SP",
-    quantidadeVolumesEsperada: 3,
+    quantidadeVolumesEsperada: 10,
+    itens: [
+      {
+        cProd: "004556",
+        cEan: "7892234504556",
+        cEanTrib: "7892234504556",
+        xProd: "Embalagem Industrial Selada Cód 4556",
+        uCom: "FD",
+        qCom: 4,
+        lote: "LOT-VV26A",
+      },
+      {
+        cProd: "VV-ARZ-005",
+        cEan: "7892234500103",
+        cEanTrib: "7892234500103",
+        xProd: "Fardo Arroz Tipo 1 Vale Verde 5kg",
+        uCom: "FD",
+        qCom: 4,
+        lote: "LOT-VV26B",
+      },
+      {
+        cProd: "VV-OLE-090",
+        cEan: "SEM GTIN",
+        cEanTrib: "SEM GTIN",
+        xProd: "Caixa Óleo Vegetal Industrial 20L",
+        uCom: "CX",
+        qCom: 2,
+        lote: "LOT-VV26C",
+      },
+    ],
   },
   "78654321000109": {
     emitenteRazaoSocial: "TECHPACK EMBALAGENS INDUSTRIAIS S.A.",
@@ -278,7 +346,27 @@ const SIMULATED_SEFAZ_CATALOG: Record<string, CatalogPreset> = {
     destinatarioDocumento: "56.114.220/0001-72",
     destinatarioCidade: "Belo Horizonte",
     destinatarioUf: "MG",
-    quantidadeVolumesEsperada: 5,
+    quantidadeVolumesEsperada: 4,
+    itens: [
+      {
+        cProd: "TP-7100",
+        cEan: "7893234507100",
+        cEanTrib: "7893234507100",
+        xProd: "Bobina Filme Stretch 500mm TechPack",
+        uCom: "RL",
+        qCom: 2,
+        lote: "LOT-TP26A",
+      },
+      {
+        cProd: "TP-7200",
+        cEan: "7893234507200",
+        cEanTrib: "7893234507200",
+        xProd: "Fita Adesiva Logística Transparente",
+        uCom: "CX",
+        qCom: 2,
+        lote: "LOT-TP26B",
+      },
+    ],
   },
   "91234567000188": {
     emitenteRazaoSocial: "QUÍMICA ATLÂNTICA COMPONENTES LTDA",
@@ -288,6 +376,17 @@ const SIMULATED_SEFAZ_CATALOG: Record<string, CatalogPreset> = {
     destinatarioCidade: "Joinville",
     destinatarioUf: "SC",
     quantidadeVolumesEsperada: 2,
+    itens: [
+      {
+        cProd: "AT-901",
+        cEan: "7894234500901",
+        cEanTrib: "7894234500901",
+        xProd: "Tambor Solvente Técnico 50L",
+        uCom: "UN",
+        qCom: 2,
+        lote: "LOT-AT26A",
+      },
+    ],
   },
 };
 
@@ -376,6 +475,7 @@ export function parseNfeAccessKey(
         destinatarioUf: preset.destinatarioUf,
         quantidadeVolumesEsperada: preset.quantidadeVolumesEsperada,
         codigosVolumes,
+        itens: preset.itens,
         origemDados: "CONSULTA_SEFAZ",
       },
     };
@@ -416,6 +516,20 @@ export function parseNfeAccessKey(
       destinatarioUf: dest.uf,
       quantidadeVolumesEsperada: qty,
       codigosVolumes,
+      itens:
+        modelo === "57"
+          ? []
+          : [
+              {
+                cProd: `PRD-${numeroNf.slice(-4)}`,
+                cEan: `789${numeroNf.slice(-9).padStart(9, "0")}1`,
+                cEanTrib: `789${numeroNf.slice(-9).padStart(9, "0")}1`,
+                xProd: `Mercadoria Consolidada NF ${numeroNf}`,
+                uCom: "CX",
+                qCom: qty,
+                lote: `LOT-${aamm}-${numeroNf.slice(-3)}`,
+              },
+            ],
       origemDados: "CONSULTA_SEFAZ",
     },
   };

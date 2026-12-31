@@ -61,6 +61,8 @@ export const bipagemBaseSchema = z.object({
     .optional(),
   itemId: z.string().min(1).optional(),
   confirmacaoManual: z.boolean().optional(),
+  selectedTargetType: z.enum(["VOLUME", "ITEM"]).optional(),
+  selectedTargetId: z.string().min(1).optional(),
   metodoLeitura: z
     .enum(["CAMERA", "OCR_IMAGEM", "TESTE_SIMULADO"])
     .default("CAMERA"),
@@ -69,7 +71,8 @@ export const bipagemBaseSchema = z.object({
 export const bipagemSchema = bipagemBaseSchema.refine(
   (v) =>
     Boolean(v.confirmacaoManual && v.itemId) ||
-    Boolean(v.codigoBarras && v.codigoBarras.length >= 3),
+    Boolean(v.selectedTargetType && v.selectedTargetId) ||
+    Boolean(v.codigoBarras && v.codigoBarras.length >= 1),
   "Informe um código de barras válido ou selecione o item para confirmação manual."
 );
 

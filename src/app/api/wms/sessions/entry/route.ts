@@ -52,6 +52,7 @@ const parsedNfInputSchema = z.object({
         xProd: z.string().trim().min(1).max(300),
         uCom: z.string().trim().max(20).default("UN"),
         qCom: z.number().positive().max(100000),
+        lote: z.string().trim().max(80).nullable().optional(),
       })
     )
     .optional(),
@@ -280,6 +281,7 @@ export async function POST(request: Request) {
           x_prod: it.xProd,
           u_com: it.uCom,
           q_com: it.qCom,
+          lote: it.lote ?? null,
           q_conferida: 0,
           status: "PENDENTE",
           ativo: true,

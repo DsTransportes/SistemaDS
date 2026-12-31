@@ -120,6 +120,11 @@ export function ConferenciaCargaSheet({
                             Pós-reabertura
                           </span>
                         )}
+                        {item.requerRevisao && (
+                          <span className="inline-flex items-center gap-0.5 rounded-full bg-[#FEE2E2] px-1.5 py-0.5 font-sans text-[10px] font-bold text-[#991B1B]">
+                            Revisão (Lote/Desc.)
+                          </span>
+                        )}
                       </div>
                     </td>
                     <td className="px-3 py-2 text-[#0B1C26]">
@@ -182,6 +187,11 @@ export function ConferenciaCargaSheet({
                   <span className="inline-flex items-center gap-1 rounded-full bg-[#FEF3C7] px-2 py-0.5 text-[10px] font-bold text-[#92400E]">
                     <Sparkles className="h-2.5 w-2.5" />
                     Adicionado após reabertura
+                  </span>
+                )}
+                {item.requerRevisao && (
+                  <span className="inline-flex items-center gap-1 rounded-full bg-[#FEE2E2] px-2 py-0.5 text-[10px] font-bold text-[#991B1B]">
+                    Revisão (Lote/Descrição)
                   </span>
                 )}
                 <p className="text-[11px] text-[#64748B]">

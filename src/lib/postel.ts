@@ -35,8 +35,64 @@ export function normalizeDriverNamePostel(input: string): string {
  */
 export function sanitizeBarcodeOrKeyPostel(input: string): string {
   return input
+    .replace(/[\u0000-\u001F\u007F]/g, "")
     .replace(/[\u200B-\u200D\uFEFF\u00A0]/g, "")
     .replace(/[\r\n\t]+/g, "")
+    .trim();
+}
+
+/**
+ * Normaliza código de item/etiqueta para conferência (Lei de Postel):
+ * remove caracteres de controle e espaços extremos, preservando caixa alta.
+ */
+export function normalizeItemCodePostel(input: string): string {
+  return input
+    .replace(/[\u0000-\u001F\u007F]/g, "")
+    .replace(/[\u200B-\u200D\uFEFF\u00A0]/g, "")
+    .replace(/\s+/g, " ")
+    .trim()
+    .toUpperCase();
+}
+
+/**
+ * Normaliza etiqueta de fração tipo "01/06" -> "1/6".
+ */
+export function normalizeFractionTagPostel(input: string): string {
+  const clean = normalizeItemCodePostel(input).replace(/\s+/g, "");
+  const fracMatch = clean.match(/^0*(\d+)\/0*(\d+)$/);
+  if (fracMatch) {
+    return `${Number(fracMatch[1])}/${Number(fracMatch[2])}`;
+  }
+  return clean;
+}
+
+/**
+ * Chave canônica para cruzamento antifalha (c_ean, c_prod, lote, volume):
+ * remove controle, espaços, hifens/pontos/underscores e zeros à esquerda irrelevantes.
+ * Ex.: "004556" -> "4556", "07891000100103" -> "7891000100103", "01/06" -> "1/6".
+ */
+export function normalizeMatchKeyPostel(input: string): string {
+  const clean = normalizeItemCodePostel(input).replace(/\s+/g, "");
+  if (!clean) return "";
+  const fracMatch = clean.match(/^0*(\d+)\/0*(\d+)$/);
+  if (fracMatch) {
+    return `${Number(fracMatch[1])}/${Number(fracMatch[2])}`;
+  }
+  const compact = clean.replace(/[-_.]+/g, "");
+  if (!compact) return "";
+  return compact.replace(/^0+([0-9A-Z])/, "$1");
+}
+
+/**
+ * Normaliza texto para fallback por lote/descrição sem acentos nem pontuação.
+ */
+export function normalizeFallbackTextPostel(input: string): string {
+  return input
+    .replace(/[\u0000-\u001F\u007F]/g, " ")
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .toLowerCase()
+    .replace(/\s+/g, " ")
     .trim();
 }
 

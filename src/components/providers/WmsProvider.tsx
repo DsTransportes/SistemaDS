@@ -26,6 +26,7 @@ import {
   authenticateUser,
   authorizeNfsForDispatch,
   confirmAdminStorageAndDeadline,
+  confirmEntryPhaseTwoStart,
   createEntrySession,
   createOutboundSession,
   createPendingNFVolumesForUnknownBarcode,
@@ -129,8 +130,15 @@ interface WmsContextValue {
   scanBarcode: (
     sessaoId: string,
     codigoBarras: string,
-    metodoLeitura?: MetodoLeitura
+    metodoLeitura?: MetodoLeitura,
+    options?: {
+      selectedTargetType?: "VOLUME" | "ITEM";
+      selectedTargetId?: string;
+    }
   ) => Promise<ScanResult>;
+  startPhaseTwoBipagem: (
+    sessaoId: string
+  ) => Promise<{ ok: boolean; message?: string }>;
   attachUnknownBarcodeToPendingNf: (
     sessaoId: string,
     notaFiscalId: string,
@@ -789,7 +797,11 @@ export function WmsProvider({ children }: { children: React.ReactNode }) {
     async (
       sessaoId: string,
       codigoBarras: string,
-      metodoLeitura: MetodoLeitura = "CAMERA"
+      metodoLeitura: MetodoLeitura = "CAMERA",
+      options?: {
+        selectedTargetType?: "VOLUME" | "ITEM";
+        selectedTargetId?: string;
+      }
     ): Promise<ScanResult> => {
       if (!currentUser) {
         return {
@@ -808,17 +820,29 @@ export function WmsProvider({ children }: { children: React.ReactNode }) {
               conferenteCodigo?: string;
             };
           }
-        >("/api/wms/scan", { sessaoId, codigoBarras, metodoLeitura });
+        >("/api/wms/scan", {
+          sessaoId,
+          codigoBarras,
+          metodoLeitura,
+          selectedTargetType: options?.selectedTargetType,
+          selectedTargetId: options?.selectedTargetId,
+        });
 
         const matchedNf = data.meta?.nfId
           ? stateRef.current.notasFiscais.find((n) => n.id === data.meta?.nfId)
           : undefined;
 
-        await refreshSupabaseState();
+        if (data.ok || data.code !== "AMBIGUOUS_MATCH") {
+          await refreshSupabaseState();
+        }
 
         return {
           ok: Boolean(data.ok),
           code: data.code || (data.ok ? "SCANNED" : "INVALID_STATE"),
+          scanKind: data.scanKind,
+          matchLayer: data.matchLayer,
+          requerRevisao: data.requerRevisao,
+          candidates: data.candidates,
           message: data.message || "Falha ao processar bipagem.",
           nfCompleta: data.nfCompleta,
           notaFiscal:
@@ -844,9 +868,35 @@ export function WmsProvider({ children }: { children: React.ReactNode }) {
         sessaoId,
         codigoBarras,
         metodoLeitura,
+        selectedTargetType: options?.selectedTargetType,
+        selectedTargetId: options?.selectedTargetId,
       });
-      persistAndBroadcast(nextState);
+      if (result.code !== "AMBIGUOUS_MATCH") {
+        persistAndBroadcast(nextState);
+      }
       return result;
+    },
+    [dataMode, currentUser, state, persistAndBroadcast, refreshSupabaseState]
+  );
+
+  const startPhaseTwoBipagem = useCallback(
+    async (sessaoId: string) => {
+      if (!currentUser) return { ok: false, message: "Não autenticado." };
+
+      if (dataMode === "supabase") {
+        const { data } = await callApiJson<{ ok: boolean; message?: string }>(
+          "/api/wms/sessions/phase2",
+          { sessaoId }
+        );
+        if (!data.ok) return { ok: false, message: data.message };
+        await refreshSupabaseState();
+        return { ok: true };
+      }
+
+      const res = confirmEntryPhaseTwoStart(state, currentUser, sessaoId);
+      if (!res.ok) return { ok: false, message: res.message };
+      persistAndBroadcast(res.nextState);
+      return { ok: true };
     },
     [dataMode, currentUser, state, persistAndBroadcast, refreshSupabaseState]
   );
@@ -1532,6 +1582,7 @@ export function WmsProvider({ children }: { children: React.ReactNode }) {
       openOutboundSession,
       addAuxiliary,
       scanBarcode,
+      startPhaseTwoBipagem,
       attachUnknownBarcodeToPendingNf,
       retryPendingNfLookup,
       finishEntrySession,
@@ -1567,6 +1618,7 @@ export function WmsProvider({ children }: { children: React.ReactNode }) {
       openOutboundSession,
       addAuxiliary,
       scanBarcode,
+      startPhaseTwoBipagem,
       attachUnknownBarcodeToPendingNf,
       retryPendingNfLookup,
       finishEntrySession,

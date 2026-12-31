@@ -5,7 +5,7 @@ import { hasPermission } from "@/lib/security/permissions";
 import { bipagemBaseSchema } from "@/lib/security/validation";
 import { fetchScopedSupabaseContext } from "@/lib/supabase/queries";
 import { createWmsAdminClient } from "@/lib/supabase/server";
-import type { ScanResult } from "@/types/wms";
+import type { MatchLayer, ScanCandidate, ScanResult } from "@/types/wms";
 
 const extendedScanSchema = bipagemBaseSchema
   .extend({
@@ -14,7 +14,8 @@ const extendedScanSchema = bipagemBaseSchema
   .refine(
     (v) =>
       Boolean(v.confirmacaoManual && v.itemId) ||
-      Boolean(v.codigoBarras && v.codigoBarras.length >= 3),
+      Boolean(v.selectedTargetType && v.selectedTargetId) ||
+      Boolean(v.codigoBarras && v.codigoBarras.length >= 1),
     "Informe um código de barras válido ou selecione o item para confirmação manual."
   );
 
@@ -72,13 +73,25 @@ export async function POST(request: Request) {
     codigoBarras = "",
     itemId,
     confirmacaoManual,
+    selectedTargetType,
+    selectedTargetId,
     metodoLeitura,
     attachPendingNfId,
   } = parsed.data;
   const barcodeClean = codigoBarras.trim().toUpperCase();
 
-  // Caso A: Confirmação manual de item da NF (SEM GTIN / etiqueta rasgada)
-  if (confirmacaoManual && itemId) {
+  // Caso A: Confirmação manual ou bipagem na ENTRADA -> motor inteligente 4 camadas + desambiguação atômica
+  const adminSessionMeta = createWmsAdminClient();
+  const { data: sessionMetaPre } = await adminSessionMeta
+    .from("sessoes_conferencia")
+    .select("tipo_operacao")
+    .eq("id", sessaoId)
+    .maybeSingle();
+
+  if (
+    !attachPendingNfId &&
+    ((confirmacaoManual && itemId) || sessionMetaPre?.tipo_operacao === "ENTRADA")
+  ) {
     if (!hasPermission(ctx.currentUser, "conferenciaEntrada")) {
       return NextResponse.json(
         {
@@ -90,44 +103,78 @@ export async function POST(request: Request) {
       );
     }
 
-    const { data: itemRpc, error: itemErr } = await ctx.supabase.rpc(
-      "conferir_item_nf_entrada",
+    const { data: smartRpc, error: smartErr } = await ctx.supabase.rpc(
+      "bipar_entrada_inteligente",
       {
         p_sessao_id: sessaoId,
-        p_codigo_barras: null,
-        p_item_id: itemId,
-        p_confirmacao_manual: true,
+        p_codigo_barras: barcodeClean || null,
         p_metodo_leitura: metodoLeitura,
+        p_confirmacao_manual: Boolean(confirmacaoManual),
+        p_item_id: itemId ?? null,
+        p_selected_target_type: selectedTargetType ?? null,
+        p_selected_target_id: selectedTargetId ?? null,
       }
     );
 
-    if (itemErr) {
+    if (smartErr) {
       return NextResponse.json(
-        { ok: false, code: "INVALID_STATE", message: itemErr.message },
+        { ok: false, code: "INVALID_STATE", message: smartErr.message },
         { status: 500 }
       );
     }
 
-    const r = (itemRpc ?? {}) as {
+    const r = (smartRpc ?? {}) as {
       ok?: boolean;
       code?: string;
+      scan_kind?: "VOLUME" | "ITEM_PRODUTO";
+      match_layer?: MatchLayer;
+      requer_revisao?: boolean;
       message?: string;
       nf_id?: string;
       numero_nf?: string;
       x_prod?: string;
+      c_prod?: string;
       q_conferida?: number;
       q_com?: number;
+      volume_seq?: number;
+      conferidos?: number;
+      esperados?: number;
+      nf_done?: number;
+      nf_total?: number;
       nf_completa?: boolean;
       codigo_pessoal?: string;
+      candidates?: ScanCandidate[];
     };
 
     if (r.ok) {
+      const nfCompleta = Boolean(r.nf_completa);
+      const isVolume = r.scan_kind === "VOLUME";
+      const revisaoTag = r.requer_revisao ? " [Marcado para Revisão]" : "";
+      const progressText =
+        !isVolume && r.nf_total
+          ? ` (${r.nf_done ?? r.q_conferida} de ${r.nf_total})`
+          : isVolume && r.esperados
+          ? ` (${r.conferidos} de ${r.esperados})`
+          : "";
+
+      const message = confirmacaoManual
+        ? `Confirmação manual registrada: ${r.x_prod} (${r.q_conferida}/${r.q_com}) — NF ${r.numero_nf}${progressText}.`
+        : isVolume
+        ? nfCompleta
+          ? `NF ${r.numero_nf} 100% conferida${progressText}!`
+          : `Volume ${r.volume_seq}/${r.esperados} da NF ${r.numero_nf} bipado${progressText}.`
+        : nfCompleta
+        ? `${r.x_prod} (${r.q_conferida}/${r.q_com}) — NF ${r.numero_nf} 100% concluída${revisaoTag}!`
+        : `${r.x_prod} (${r.q_conferida}/${r.q_com}) da NF ${r.numero_nf} bipado${progressText}${revisaoTag}.`;
+
       return NextResponse.json({
         ok: true,
         code: "SCANNED",
-        scanKind: "ITEM_PRODUTO",
-        message: `Confirmação manual registrada: ${r.x_prod} (${r.q_conferida}/${r.q_com}) — NF ${r.numero_nf}.`,
-        nfCompleta: Boolean(r.nf_completa),
+        scanKind: r.scan_kind || "ITEM_PRODUTO",
+        matchLayer: r.match_layer,
+        requerRevisao: Boolean(r.requer_revisao),
+        message,
+        nfCompleta,
         meta: {
           nfId: r.nf_id,
           numeroNf: r.numero_nf,
@@ -136,11 +183,25 @@ export async function POST(request: Request) {
       });
     }
 
+    if (r.code === "AMBIGUOUS_MATCH") {
+      return NextResponse.json(
+        {
+          ok: false,
+          code: "AMBIGUOUS_MATCH",
+          message:
+            r.message ||
+            "Código encontrado em mais de uma NF. Escolha qual NF recebeu o volume:",
+          candidates: Array.isArray(r.candidates) ? r.candidates : [],
+        } satisfies ScanResult,
+        { status: 200 }
+      );
+    }
+
     return NextResponse.json(
       {
         ok: false,
-        code: (r.code as ScanResult["code"]) || "INVALID_STATE",
-        message: r.message || "Falha na confirmação manual.",
+        code: (r.code as ScanResult["code"]) || "VOLUME_NOT_IN_SESSION",
+        message: r.message || `Item ${barcodeClean} não localizado nas NFs bipadas`,
       } satisfies ScanResult,
       { status: r.code === "DUPLICATE_SCAN" ? 409 : 400 }
     );

@@ -174,14 +174,25 @@ export function parseNFeXml(
       : [];
 
     const itens: ParsedNFeItemInput[] = detArray
-      .map((entry) => {
-        const prod = ((entry as Record<string, unknown>)?.prod ?? {}) as Record<
-          string,
-          unknown
-        >;
+      .map((entry): ParsedNFeItemInput | null => {
+        const entryObj = (entry ?? {}) as Record<string, unknown>;
+        const prod = (entryObj.prod ?? {}) as Record<string, unknown>;
         const xProd = String(prod.xProd ?? "").trim();
         if (!xProd) return null;
         const qComNum = Number(String(prod.qCom ?? "1").replace(",", "."));
+        const rastroRaw = prod.rastro;
+        const firstRastro = Array.isArray(rastroRaw)
+          ? (rastroRaw[0] as Record<string, unknown> | undefined)
+          : rastroRaw && typeof rastroRaw === "object"
+          ? (rastroRaw as Record<string, unknown>)
+          : undefined;
+        const infAdProd = String(entryObj.infAdProd ?? "").trim();
+        const infLoteMatch = infAdProd.match(/lote[:\s#-]*([A-Z0-9.\-_/]+)/i);
+        const lote = firstRastro?.nLote
+          ? String(firstRastro.nLote).trim()
+          : infLoteMatch?.[1]
+          ? infLoteMatch[1].trim()
+          : null;
         return {
           cProd: String(prod.cProd ?? "").trim() || "SEM COD",
           cEan: normalizeGtin(prod.cEAN),
@@ -189,6 +200,7 @@ export function parseNFeXml(
           xProd,
           uCom: String(prod.uCom ?? "UN").trim().toUpperCase() || "UN",
           qCom: Number.isFinite(qComNum) && qComNum > 0 ? qComNum : 1,
+          lote,
         };
       })
       .filter((x): x is ParsedNFeItemInput => Boolean(x));
@@ -411,7 +423,7 @@ export async function queryInfosimplesNfe(params: {
       : [];
 
     const itens: ParsedNFeItemInput[] = rawItems
-      .map((item) => {
+      .map((item): ParsedNFeItemInput | null => {
         const obj = (item ?? {}) as Record<string, unknown>;
         const xProd = String(obj.descricao ?? obj.xProd ?? "").trim();
         if (!xProd) return null;
@@ -428,6 +440,7 @@ export async function queryInfosimplesNfe(params: {
               .trim()
               .toUpperCase() || "UN",
           qCom: Number.isFinite(qComNum) && qComNum > 0 ? qComNum : 1,
+          lote: obj.lote || obj.nLote ? String(obj.lote ?? obj.nLote).trim() : null,
         };
       })
       .filter((x): x is ParsedNFeItemInput => Boolean(x));

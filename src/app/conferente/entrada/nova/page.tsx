@@ -6,7 +6,10 @@ import {
   AlertTriangle,
   Building2,
   CheckCircle2,
+  ChevronDown,
+  ChevronUp,
   FileCode2,
+  Lock,
   MapPin,
   Package,
   Play,
@@ -40,6 +43,7 @@ import {
   normalizePlatePostel,
 } from "@/lib/postel";
 import { aberturaSessaoSchema } from "@/lib/security/validation";
+import { formatQtyCount } from "@/lib/wms-progress";
 import type { MetodoLeitura, NFeParsedData } from "@/types/wms";
 
 const DRAFT_KEY = "ds-transportes-wms:entry-draft:v1";
@@ -78,6 +82,7 @@ export default function NovaEntradaPage() {
 
   const [simulateLookupFailure, setSimulateLookupFailure] = useState(false);
   const [scannedNfs, setScannedNfs] = useState<NFeParsedData[]>([]);
+  const [expandedKeys, setExpandedKeys] = useState<Record<string, boolean>>({});
   const [processingNfe, setProcessingNfe] = useState(false);
   const [nfeStepIdx, setNfeStepIdx] = useState(0);
   const [scanFeedback, setScanFeedback] = useState<{
@@ -176,9 +181,9 @@ export default function NovaEntradaPage() {
       cNF: "34567891",
     });
     return [
-      { label: "DANFE NF 519001 (MetalPaulista - 4 vols)", code: k1, badge: "44d" },
-      { label: "DANFE NF 519002 (Vale Verde - 3 vols)", code: k2, badge: "44d" },
-      { label: "DANFE NF 519003 (TechPack - 5 vols)", code: k3, badge: "44d" },
+      { label: "DANFE NF 519001 (MetalPaulista - 6 itens)", code: k1, badge: "44d" },
+      { label: "DANFE NF 519002 (Vale Verde - 10 itens)", code: k2, badge: "44d" },
+      { label: "DANFE NF 519003 (TechPack - 4 itens)", code: k3, badge: "44d" },
       { label: "CT-e 000012450 (DACTE Modelo 57)", code: kCte, badge: "CT-e" },
       { label: "MDF-e 000003210 (Manifesto Modelo 58)", code: kMdfe, badge: "MDF-e" },
       {
@@ -436,6 +441,37 @@ export default function NovaEntradaPage() {
       subtitle="Digitação mínima: informe motorista e placa; leia as NFs pela câmera"
     >
       <div className="space-y-5">
+        {/* Indicador do Fluxo em 2 Fases */}
+        <div className="grid gap-2 sm:grid-cols-2">
+          <div className="flex items-center gap-3 rounded-2xl border-2 border-[#0095EB] bg-[#E6F4FD] px-4 py-3 text-xs">
+            <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-[#0095EB] font-mono font-black text-white">
+              1
+            </span>
+            <div>
+              <p className="font-bold text-[#0B1C26]">
+                Fase 1 — Leitura das NFs (Ativa)
+              </p>
+              <p className="text-[11px] text-[#007AC2]">
+                Bipe as DANFEs ou importe XMLs para montar os cards da carga.
+              </p>
+            </div>
+          </div>
+          <div className="flex items-center gap-3 rounded-2xl border border-[#E2E8F0] bg-white px-4 py-3 text-xs text-[#64748B]">
+            <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-slate-200 font-mono font-black text-slate-600">
+              <Lock className="h-3.5 w-3.5" />
+            </span>
+            <div>
+              <p className="font-bold text-[#0B1C26]">
+                Fase 2 — Bipagem dos Itens/Volumes
+              </p>
+              <p className="text-[11px]">
+                Liberada após clicar em &quot;Concluir NFs e Iniciar Bipagem dos
+                Itens&quot;.
+              </p>
+            </div>
+          </div>
+        </div>
+
         {formError && (
           <ShakeFeedback shakeKey={formError}>
             <div className="flex items-start gap-2 rounded-xl border border-[#EF4444]/40 bg-[#FEE2E2] p-3.5 text-xs font-semibold text-[#991B1B]">
@@ -676,17 +712,28 @@ export default function NovaEntradaPage() {
 
         {/* Bloco 3: NFs Destrinchadas */}
         <section className="rounded-2xl border border-[#E2E8F0] bg-white p-4 sm:p-5 shadow-xs space-y-3">
-          <div className="flex items-center justify-between">
-            <h2 className="text-sm font-bold uppercase tracking-wide text-[#0B1C26]">
-              3. NFs Lidas para este Caminhão ({scannedNfs.length})
-            </h2>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h2 className="text-sm font-bold uppercase tracking-wide text-[#0B1C26]">
+                3. NFs da Carga ({scannedNfs.length}) — Toque para Expandir Itens
+              </h2>
+              <p className="text-[11px] text-[#64748B]">
+                Cada nota possui sua própria lista expansível (leve mesmo com muitas NFs).
+              </p>
+            </div>
             <span className="font-mono text-xs font-bold text-[#007AC2]">
               Total:{" "}
-              {scannedNfs.reduce(
-                (acc, n) => acc + n.quantidadeVolumesEsperada,
-                0
+              {formatQtyCount(
+                scannedNfs.reduce(
+                  (acc, n) =>
+                    acc +
+                    (n.itens && n.itens.length > 0
+                      ? n.itens.reduce((s, it) => s + it.qCom, 0)
+                      : n.quantidadeVolumesEsperada),
+                  0
+                )
               )}{" "}
-              volume(s)
+              item(ns)/vol(s)
             </span>
           </div>
 
@@ -697,123 +744,240 @@ export default function NovaEntradaPage() {
             </p>
           ) : (
             <div className="space-y-2.5">
-              {scannedNfs.map((nf) => (
-                <div
-                  key={nf.chaveAcesso}
-                  className="rounded-xl border border-[#E2E8F0] bg-[#F4F7F9] p-3.5 text-xs space-y-2"
-                >
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <div className="flex flex-wrap items-center gap-2">
-                      {getDocumentoFiscalInfo(nf.chaveAcesso).tipo === "CTE" ? (
-                        <>
-                          <span className="rounded-md bg-[#7C3AED] px-2 py-0.5 font-mono text-[10px] font-extrabold text-white">
-                            CT-e
-                          </span>
+              {scannedNfs.map((nf) => {
+                const isCte = getDocumentoFiscalInfo(nf.chaveAcesso).tipo === "CTE";
+                const totalItensUn =
+                  nf.itens && nf.itens.length > 0
+                    ? nf.itens.reduce((s, it) => s + it.qCom, 0)
+                    : nf.quantidadeVolumesEsperada;
+                const itemCountLabel = `${formatQtyCount(totalItensUn)} ${
+                  totalItensUn === 1 ? "item" : "itens"
+                }`;
+                const isExpanded = Boolean(expandedKeys[nf.chaveAcesso]);
+                const hasProductLines = Boolean(nf.itens && nf.itens.length > 0);
+                const listRowsCount = hasProductLines
+                  ? nf.itens!.length
+                  : nf.codigosVolumes.length;
+
+                return (
+                  <div
+                    key={nf.chaveAcesso}
+                    className={`rounded-xl border transition ${
+                      isExpanded
+                        ? "border-[#0095EB] bg-white shadow-2xs"
+                        : "border-[#E2E8F0] bg-[#F4F7F9] hover:border-[#0095EB]/50"
+                    } text-xs`}
+                  >
+                    <div
+                      role="button"
+                      tabIndex={0}
+                      onClick={() =>
+                        setExpandedKeys((prev) => ({
+                          ...prev,
+                          [nf.chaveAcesso]: !prev[nf.chaveAcesso],
+                        }))
+                      }
+                      onKeyDown={(e) => {
+                        if (e.key === "Enter" || e.key === " ") {
+                          e.preventDefault();
+                          setExpandedKeys((prev) => ({
+                            ...prev,
+                            [nf.chaveAcesso]: !prev[nf.chaveAcesso],
+                          }));
+                        }
+                      }}
+                      className="flex flex-wrap items-center justify-between gap-2 p-3.5 cursor-pointer select-none"
+                    >
+                      <div className="space-y-1 min-w-0 flex-1">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          {isCte && (
+                            <span className="rounded-md bg-[#7C3AED] px-2 py-0.5 font-mono text-[10px] font-extrabold text-white">
+                              CT-e
+                            </span>
+                          )}
                           <span className="rounded-md bg-[#0B1C26] px-2 py-0.5 font-mono font-bold text-[#00B4D8]">
-                            CT-e {nf.numeroNf}
+                            {isCte ? `CT-e ${nf.numeroNf}` : `NF ${nf.numeroNf}`}
                           </span>
-                        </>
-                      ) : (
-                        <span className="rounded-md bg-[#0B1C26] px-2 py-0.5 font-mono font-bold text-[#00B4D8]">
-                          NF {nf.numeroNf}
-                        </span>
-                      )}
-                      <span
-                        className={`rounded-md px-2 py-0.5 text-[11px] font-semibold ${
-                          nf.origemDados === "PENDENTE_XML" ||
-                          nf.origemDados === "PENDENTE_CONSULTA" ||
-                          nf.statusConsulta === "PENDENTE_XML"
-                            ? "bg-[#FEF3C7] text-[#92400E]"
-                            : "bg-[#D1FAE5] text-[#065F46]"
-                        }`}
-                      >
-                        {nf.origemDados === "PENDENTE_XML" ||
-                        nf.origemDados === "PENDENTE_CONSULTA" ||
-                        nf.statusConsulta === "PENDENTE_XML"
-                          ? "PENDENTE_XML"
-                          : nf.origemDados === "XML_UPLOAD"
-                          ? `XML (${nf.itens?.length ?? 0} itens)`
-                          : nf.origemDados === "EXTERNAL_API"
-                          ? `API SEFAZ (${nf.itens?.length ?? 0} itens)`
-                          : "Dados destrinchados"}
-                      </span>
-                      {nf.dsTransportesConstaNaNota !== null &&
-                        nf.dsTransportesConstaNaNota !== undefined && (
+                          <span className="inline-flex items-center gap-1 rounded-full bg-[#D1FAE5] px-2.5 py-0.5 font-bold text-[#065F46]">
+                            <CheckCircle2 className="h-3 w-3 text-[#10B981]" />
+                            {isCte ? "CT-e confirmado" : "NF confirmada"} —{" "}
+                            {itemCountLabel}
+                          </span>
                           <span
-                            className={`rounded-md px-2 py-0.5 text-[10px] font-bold ${
-                              nf.dsTransportesConstaNaNota
-                                ? "bg-[#E6F4FD] text-[#007AC2]"
-                                : "bg-slate-200 text-slate-700"
+                            className={`rounded-md px-2 py-0.5 text-[10px] font-semibold ${
+                              nf.origemDados === "PENDENTE_XML" ||
+                              nf.origemDados === "PENDENTE_CONSULTA" ||
+                              nf.statusConsulta === "PENDENTE_XML"
+                                ? "bg-[#FEF3C7] text-[#92400E]"
+                                : "bg-[#E6F4FD] text-[#007AC2]"
                             }`}
                           >
-                            {nf.dsTransportesConstaNaNota
-                              ? "Transp. DS OK"
-                              : `Transp: ${nf.transportadoraNome || "Outra"}`}
+                            {nf.origemDados === "PENDENTE_XML" ||
+                            nf.origemDados === "PENDENTE_CONSULTA" ||
+                            nf.statusConsulta === "PENDENTE_XML"
+                              ? "PENDENTE_XML"
+                              : nf.origemDados === "XML_UPLOAD"
+                              ? `XML (${nf.itens?.length ?? 0} linhas)`
+                              : nf.origemDados === "EXTERNAL_API"
+                              ? `API SEFAZ (${nf.itens?.length ?? 0} linhas)`
+                              : `${nf.quantidadeVolumesEsperada} vol(s)`}
                           </span>
-                        )}
-                    </div>
-
-                    <div className="flex items-center gap-2">
-                      <span className="inline-flex items-center gap-1 font-bold text-[#0B1C26]">
-                        <Package className="h-3.5 w-3.5 text-[#0095EB]" />
-                        {nf.quantidadeVolumesEsperada} vol(s)
-                      </span>
-                      <button
-                        type="button"
-                        onClick={() =>
-                          setScannedNfs((prev) =>
-                            prev.filter((x) => x.chaveAcesso !== nf.chaveAcesso)
-                          )
-                        }
-                        className="text-[#64748B] hover:text-[#EF4444]"
-                        aria-label="Remover NF"
-                      >
-                        <Trash2 className="h-4 w-4" />
-                      </button>
-                    </div>
-                  </div>
-
-                  <div className="font-mono text-[11px] text-[#64748B] break-all">
-                    Chave: {nf.chaveAcesso}
-                  </div>
-
-                  <div className="grid gap-2 sm:grid-cols-2 pt-1">
-                    <div className="rounded-lg bg-white p-2.5 border border-[#E2E8F0]">
-                      <div className="flex items-center gap-1 text-[10px] font-bold uppercase text-[#64748B]">
-                        <Building2 className="h-3 w-3 text-[#0095EB]" />
-                        <span>Emitente</span>
-                      </div>
-                      <p className="mt-0.5 font-semibold text-[#0B1C26]">
-                        {nf.emitenteNomeFantasia || nf.emitenteRazaoSocial}
-                      </p>
-                      {nf.emitenteNomeFantasia && (
-                        <p className="text-[11px] text-[#64748B]">
-                          {nf.emitenteRazaoSocial}
+                        </div>
+                        <p className="text-[11px] text-[#64748B] truncate">
+                          <strong className="text-[#0B1C26]">
+                            {nf.emitenteNomeFantasia || nf.emitenteRazaoSocial}
+                          </strong>{" "}
+                          → {nf.destinatarioNome} ({nf.destinatarioCidade}/
+                          {nf.destinatarioUf})
                         </p>
-                      )}
-                      <p className="font-mono text-[11px] text-[#64748B] mt-0.5">
-                        CNPJ: {nf.emitenteCnpj}
-                      </p>
+                      </div>
+
+                      <div className="flex items-center gap-2 shrink-0">
+                        <span className="inline-flex items-center gap-1 rounded-lg border border-[#E2E8F0] bg-white px-2.5 py-1 text-[11px] font-bold text-[#007AC2]">
+                          {isExpanded ? (
+                            <>
+                              <ChevronUp className="h-3.5 w-3.5" />
+                              <span>Recolher</span>
+                            </>
+                          ) : (
+                            <>
+                              <ChevronDown className="h-3.5 w-3.5" />
+                              <span>Ver {listRowsCount} linha(s)</span>
+                            </>
+                          )}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setScannedNfs((prev) =>
+                              prev.filter((x) => x.chaveAcesso !== nf.chaveAcesso)
+                            );
+                          }}
+                          className="rounded-lg p-1.5 text-[#64748B] hover:bg-[#FEE2E2] hover:text-[#EF4444]"
+                          aria-label="Remover NF"
+                        >
+                          <Trash2 className="h-4 w-4" />
+                        </button>
+                      </div>
                     </div>
 
-                    <div className="rounded-lg bg-white p-2.5 border border-[#E2E8F0]">
-                      <div className="flex items-center gap-1 text-[10px] font-bold uppercase text-[#64748B]">
-                        <MapPin className="h-3 w-3 text-[#0095EB]" />
-                        <span>Destinatário</span>
+                    {isExpanded && (
+                      <div className="border-t border-[#E2E8F0] bg-[#F4F7F9]/60 p-3.5 space-y-3">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <span className="font-mono text-[11px] text-[#64748B] break-all">
+                            Chave: {nf.chaveAcesso}
+                          </span>
+                          {nf.dsTransportesConstaNaNota !== null &&
+                            nf.dsTransportesConstaNaNota !== undefined && (
+                              <span
+                                className={`rounded-md px-2 py-0.5 text-[10px] font-bold ${
+                                  nf.dsTransportesConstaNaNota
+                                    ? "bg-[#E6F4FD] text-[#007AC2]"
+                                    : "bg-slate-200 text-slate-700"
+                                }`}
+                              >
+                                {nf.dsTransportesConstaNaNota
+                                  ? "Transp. DS OK"
+                                  : `Transp: ${nf.transportadoraNome || "Outra"}`}
+                              </span>
+                            )}
+                        </div>
+
+                        <div className="grid gap-2 sm:grid-cols-2">
+                          <div className="rounded-lg bg-white p-2.5 border border-[#E2E8F0]">
+                            <div className="flex items-center gap-1 text-[10px] font-bold uppercase text-[#64748B]">
+                              <Building2 className="h-3 w-3 text-[#0095EB]" />
+                              <span>Emitente</span>
+                            </div>
+                            <p className="mt-0.5 font-semibold text-[#0B1C26]">
+                              {nf.emitenteNomeFantasia || nf.emitenteRazaoSocial}
+                            </p>
+                            <p className="font-mono text-[11px] text-[#64748B]">
+                              CNPJ: {nf.emitenteCnpj}
+                            </p>
+                          </div>
+
+                          <div className="rounded-lg bg-white p-2.5 border border-[#E2E8F0]">
+                            <div className="flex items-center gap-1 text-[10px] font-bold uppercase text-[#64748B]">
+                              <MapPin className="h-3 w-3 text-[#0095EB]" />
+                              <span>Destinatário</span>
+                            </div>
+                            <p className="mt-0.5 font-semibold text-[#0B1C26]">
+                              {nf.destinatarioNome}
+                            </p>
+                            <p className="font-bold text-[#007AC2]">
+                              {nf.destinatarioCidade}/{nf.destinatarioUf}
+                            </p>
+                          </div>
+                        </div>
+
+                        {/* Lista completa expansível de itens ou volumes esperados */}
+                        <div className="rounded-xl border border-[#E2E8F0] bg-white overflow-hidden">
+                          <div className="flex items-center justify-between border-b border-slate-100 bg-[#0B1C26] px-3 py-2 text-[11px] font-bold text-white">
+                            <span>
+                              {hasProductLines
+                                ? `Lista Completa de Itens da NF (${nf.itens!.length} linha(s) / ${itemCountLabel})`
+                                : `Volumes / Etiquetas Esperadas (${nf.codigosVolumes.length})`}
+                            </span>
+                            <span className="font-mono text-[#00B4D8]">
+                              {nf.quantidadeVolumesEsperada} vol(s)
+                            </span>
+                          </div>
+
+                          {hasProductLines ? (
+                            <div className="max-h-72 overflow-y-auto divide-y divide-slate-100">
+                              {nf.itens!.map((it, idx) => (
+                                <div
+                                  key={`${it.cProd}-${idx}`}
+                                  className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 text-[11px]"
+                                >
+                                  <div className="min-w-0 flex-1">
+                                    <p className="font-semibold text-[#0B1C26]">
+                                      {idx + 1}. {it.xProd}
+                                    </p>
+                                    <p className="font-mono text-[10px] text-[#64748B]">
+                                      c_prod: <strong>{it.cProd}</strong> • EAN:{" "}
+                                      <strong>{it.cEan}</strong>
+                                      {it.lote ? ` • Lote: ${it.lote}` : ""}
+                                    </p>
+                                  </div>
+                                  <div className="flex items-center gap-2 shrink-0">
+                                    <span className="rounded bg-[#E6F4FD] px-2 py-0.5 font-mono font-bold text-[#007AC2]">
+                                      {formatQtyCount(it.qCom)} {it.uCom}
+                                    </span>
+                                    <span className="rounded bg-slate-100 px-2 py-0.5 font-semibold text-[#64748B]">
+                                      Pendente
+                                    </span>
+                                  </div>
+                                </div>
+                              ))}
+                            </div>
+                          ) : (
+                            <div className="max-h-60 overflow-y-auto divide-y divide-slate-100">
+                              {nf.codigosVolumes.map((cod, idx) => (
+                                <div
+                                  key={cod}
+                                  className="flex items-center justify-between px-3 py-2 text-[11px]"
+                                >
+                                  <span className="font-mono font-semibold text-[#0B1C26] flex items-center gap-1.5">
+                                    <Package className="h-3 w-3 text-[#0095EB]" />
+                                    Volume {idx + 1}/{nf.quantidadeVolumesEsperada} —{" "}
+                                    {cod}
+                                  </span>
+                                  <span className="rounded bg-slate-100 px-2 py-0.5 font-semibold text-[#64748B]">
+                                    Pendente
+                                  </span>
+                                </div>
+                              ))}
+                            </div>
+                          )}
+                        </div>
                       </div>
-                      <p className="mt-0.5 font-semibold text-[#0B1C26]">
-                        {nf.destinatarioNome}
-                      </p>
-                      <p className="font-mono text-[11px] text-[#64748B]">
-                        Doc: {nf.destinatarioDocumento}
-                      </p>
-                      <p className="font-bold text-[#007AC2] mt-0.5">
-                        {nf.destinatarioCidade}/{nf.destinatarioUf}
-                      </p>
-                    </div>
+                    )}
                   </div>
-                </div>
-              ))}
+                );
+              })}
             </div>
           )}
 
@@ -826,8 +990,8 @@ export default function NovaEntradaPage() {
             <Play className="h-4 w-4 fill-current" />
             <span>
               {startingSession
-                ? "Abrindo conferência no banco..."
-                : "Iniciar Conferência Oficial (Registrar Data/Hora Início)"}
+                ? "Liberando Fase 2 no banco..."
+                : "Concluir NFs e Iniciar Bipagem dos Itens"}
             </span>
           </TactileButton>
         </section>

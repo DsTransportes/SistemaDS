@@ -21,6 +21,7 @@ import { TactileButton } from "@/components/ux/TactileButton";
 import { formatDateTimeBR, formatPlate } from "@/lib/nfe-parser";
 import { hasPermission } from "@/lib/security/permissions";
 import { userCanAccessSession } from "@/lib/wms-engine";
+import { formatQtyCount, getNfProgressStats } from "@/lib/wms-progress";
 
 export default function ConferenteHomePage() {
   const router = useRouter();
@@ -128,18 +129,28 @@ export default function ConferenteHomePage() {
                     ? n.sessaoEntradaId === ses.id
                     : n.sessaoSaidaId === ses.id
                 );
-                const totalExp = nfs.reduce(
-                  (a, n) => a + n.quantidadeVolumesEsperada,
-                  0
-                );
-                const totalRead = nfs.reduce(
-                  (a, n) =>
-                    a +
-                    (ses.tipoOperacao === "ENTRADA"
-                      ? n.quantidadeVolumesConferidaEntrada
-                      : n.quantidadeVolumesConferidaSaida),
-                  0
-                );
+                const totalExp =
+                  ses.tipoOperacao === "ENTRADA"
+                    ? nfs.reduce((a, n) => {
+                        const st = getNfProgressStats(
+                          n,
+                          state.nfItens.filter((it) => it.nfId === n.id),
+                          state.volumes.filter((v) => v.notaFiscalId === n.id)
+                        );
+                        return a + st.expected;
+                      }, 0)
+                    : nfs.reduce((a, n) => a + n.quantidadeVolumesEsperada, 0);
+                const totalRead =
+                  ses.tipoOperacao === "ENTRADA"
+                    ? nfs.reduce((a, n) => {
+                        const st = getNfProgressStats(
+                          n,
+                          state.nfItens.filter((it) => it.nfId === n.id),
+                          state.volumes.filter((v) => v.notaFiscalId === n.id)
+                        );
+                        return a + st.done;
+                      }, 0)
+                    : nfs.reduce((a, n) => a + n.quantidadeVolumesConferidaSaida, 0);
                 const href =
                   ses.tipoOperacao === "ENTRADA"
                     ? `/conferente/entrada/${ses.id}`
@@ -159,7 +170,7 @@ export default function ConferenteHomePage() {
                         <SessaoStatusBadge status={ses.status} />
                       </div>
                       <span className="font-mono text-xs font-bold text-[#007AC2]">
-                        {totalRead}/{totalExp} vols
+                        {formatQtyCount(totalRead)}/{formatQtyCount(totalExp)} un.
                       </span>
                     </div>
 

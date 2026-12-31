@@ -215,6 +215,7 @@ export async function POST(request: Request) {
                   x_prod: it.xProd,
                   u_com: it.uCom,
                   q_com: it.qCom,
+                  lote: it.lote ?? null,
                   q_conferida: 0,
                   status: "PENDENTE",
                 }))

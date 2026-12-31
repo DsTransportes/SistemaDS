@@ -360,6 +360,11 @@ export function mapNfItemRow(row: Record<string, unknown>): NfItem {
     qCom: Number(row.q_com ?? 1),
     qConferida: Number(row.q_conferida ?? 0),
     status: (row.status as StatusNFItem) ?? "PENDENTE",
+    lote: row.lote ? String(row.lote) : null,
+    requerRevisao: Boolean(row.requer_revisao),
+    metodoMatch: row.metodo_match
+      ? (String(row.metodo_match) as NfItem["metodoMatch"])
+      : null,
     conferidoEm: row.conferido_em ? String(row.conferido_em) : null,
     conferidoPorId: row.conferido_por_id ? String(row.conferido_por_id) : null,
     conferidoPor: row.conferido_por ? String(row.conferido_por) : null,
@@ -388,6 +393,10 @@ export function mapConferenciaCargaItemRow(
     motoristaNome: String(row.motorista_nome ?? ""),
     metodoLeitura: (row.metodo_leitura as ConferenciaCargaItem["metodoLeitura"]) ?? "CAMERA",
     adicionadoAposFechamento: Boolean(row.adicionado_apos_fechamento),
+    requerRevisao: Boolean(row.requer_revisao),
+    metodoMatch: row.metodo_match
+      ? (String(row.metodo_match) as ConferenciaCargaItem["metodoMatch"])
+      : null,
     bipadoEm: String(row.bipado_em ?? ""),
     removido: Boolean(row.removido),
     removidoEm: row.removido_em ? String(row.removido_em) : null,

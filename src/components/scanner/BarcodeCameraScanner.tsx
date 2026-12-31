@@ -374,9 +374,13 @@ export function BarcodeCameraScanner({
           return;
         }
       } else {
-        const volMatch = normalized.toUpperCase().match(/(?:DS|VOL)-[A-Z0-9-]+/);
+        const volMatch =
+          normalized.toUpperCase().match(/(?:DS|VOL)-[A-Z0-9-]+/) ||
+          normalized.toUpperCase().match(/\b\d{1,3}\/\d{1,3}\b/) ||
+          normalized.toUpperCase().match(/\b\d{8,14}\b/) ||
+          normalized.toUpperCase().match(/\b[A-Z0-9][A-Z0-9.\-_]{2,20}\b/);
         if (volMatch) {
-          setOcrMessage(`OCR extraiu etiqueta: ${volMatch[0]}`);
+          setOcrMessage(`OCR extraiu código: ${volMatch[0]}`);
           emitCode(volMatch[0], "OCR_IMAGEM");
           return;
         }

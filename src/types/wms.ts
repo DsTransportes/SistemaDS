@@ -131,6 +131,13 @@ export interface VolumeNF {
   ativo: boolean;
 }
 
+export type MatchLayer =
+  | "VOLUME_ETIQUETA"
+  | "C_EAN"
+  | "C_PROD"
+  | "FALLBACK_LOTE_DESCRICAO"
+  | "CONFIRMACAO_MANUAL";
+
 export interface ParsedNFeItemInput {
   cProd: string;
   cEan: string;
@@ -138,6 +145,7 @@ export interface ParsedNFeItemInput {
   xProd: string;
   uCom: string;
   qCom: number;
+  lote?: string | null;
 }
 
 export interface NfItem {
@@ -151,6 +159,9 @@ export interface NfItem {
   qCom: number;
   qConferida: number;
   status: StatusNFItem;
+  lote?: string | null;
+  requerRevisao?: boolean;
+  metodoMatch?: MatchLayer | null;
   conferidoEm?: string | null;
   conferidoPorId?: string | null;
   conferidoPor?: string | null;
@@ -292,17 +303,34 @@ export interface PrazoInfo {
   label: string;
 }
 
+export interface ScanCandidate {
+  nfId: string;
+  numeroNf: string;
+  emitenteNome: string;
+  targetType: "VOLUME" | "ITEM";
+  targetId: string;
+  codigoDetectado: string;
+  descricao: string;
+  progressoTexto: string;
+  matchLayer: MatchLayer;
+  requerRevisao?: boolean;
+}
+
 export interface ScanResult {
   ok: boolean;
   code:
     | "SCANNED"
     | "DUPLICATE_SCAN"
+    | "AMBIGUOUS_MATCH"
     | "VOLUME_NOT_IN_SESSION"
     | "UNAUTHORIZED"
     | "SESSION_NOT_FOUND"
     | "INVALID_STATE";
   message: string;
   scanKind?: "VOLUME" | "ITEM_PRODUTO";
+  matchLayer?: MatchLayer;
+  requerRevisao?: boolean;
+  candidates?: ScanCandidate[];
   notaFiscal?: NotaFiscal;
   volume?: VolumeNF;
   nfItem?: NfItem;
@@ -341,6 +369,8 @@ export interface ConferenciaCargaItem {
   motoristaNome: string;
   metodoLeitura: MetodoLeitura;
   adicionadoAposFechamento: boolean;
+  requerRevisao?: boolean;
+  metodoMatch?: MatchLayer | null;
   bipadoEm: string;
   removido: boolean;
   removidoEm?: string | null;

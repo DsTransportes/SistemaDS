@@ -5,8 +5,11 @@ import { useParams, useRouter } from "next/navigation";
 import {
   AlertTriangle,
   CheckCircle2,
+  ChevronDown,
+  ChevronUp,
   Clock,
   Flag,
+  Lock,
   PlusCircle,
   ShieldAlert,
   Truck,
@@ -38,10 +41,13 @@ import {
   playSuccessBeep,
 } from "@/lib/audio";
 import { formatDateTimeBR, formatPlate, getDocumentoFiscalInfo } from "@/lib/nfe-parser";
+import { formatQtyCount, getNfProgressStats } from "@/lib/wms-progress";
 import type {
   ConferenciaCargaItem,
+  MatchLayer,
   MetodoLeitura,
   NotaFiscal,
+  ScanCandidate,
 } from "@/types/wms";
 
 const CLOSE_STEPS = [
@@ -58,6 +64,7 @@ export default function BipagemEntradaPage() {
     currentUser,
     addAuxiliary,
     scanBarcode,
+    startPhaseTwoBipagem,
     confirmNfItemManually,
     attachUnknownBarcodeToPendingNf,
     finishEntrySession,
@@ -110,33 +117,68 @@ export default function BipagemEntradaPage() {
   } | null>(null);
 
   const [reopening, setReopening] = useState(false);
+  const [startingPhaseTwo, setStartingPhaseTwo] = useState(false);
+  const [expandedNfIds, setExpandedNfIds] = useState<Record<string, boolean>>({});
+  const [ambiguousModal, setAmbiguousModal] = useState<{
+    code: string;
+    method: MetodoLeitura;
+    message: string;
+    candidates: ScanCandidate[];
+  } | null>(null);
   const [itemPendingRemoval, setItemPendingRemoval] =
     useState<ConferenciaCargaItem | null>(null);
 
   const simulatedOptions: SimulatedBarcodeOption[] = useMemo(() => {
-    const pendingItems = sessionNfItens.filter(
-      (it) => it.qConferida < it.qCom && it.cEan !== "SEM GTIN"
-    );
+    const pendingItems = sessionNfItens.filter((it) => it.qConferida < it.qCom);
     const pendingVols = sessionVolumes.filter((v) => !v.conferidoEntrada);
     const scannedVols = sessionVolumes.filter((v) => v.conferidoEntrada);
 
-    const opts: SimulatedBarcodeOption[] = pendingItems
-      .slice(0, 4)
-      .map((it) => {
-        const nf = sessionNfs.find((n) => n.id === it.nfId);
-        return {
-          label: `Bipar Produto ${it.xProd.slice(0, 26)} (NF ${nf?.numeroNf})`,
-          code: it.cEan,
-          badge: `${it.qConferida}/${it.qCom}`,
-        };
-      });
+    const opts: SimulatedBarcodeOption[] = [];
+    const seenCodes = new Set<string>();
 
-    for (const v of pendingVols.slice(0, 5)) {
+    // Prioriza códigos c_prod (inclusive códigos compartilhados entre NFs, ex.: 4556) e EANs
+    for (const it of pendingItems) {
+      if (it.cProd && it.cProd !== "SEM COD" && !seenCodes.has(it.cProd)) {
+        seenCodes.add(it.cProd);
+        const nf = sessionNfs.find((n) => n.id === it.nfId);
+        opts.push({
+          label: `Cód. Produto ${it.cProd} — ${it.xProd.slice(0, 22)} (NF ${nf?.numeroNf})`,
+          code: it.cProd,
+          badge: "c_prod",
+        });
+      }
+      if (opts.length >= 3) break;
+    }
+
+    for (const it of pendingItems) {
+      if (it.cEan !== "SEM GTIN" && !seenCodes.has(it.cEan)) {
+        seenCodes.add(it.cEan);
+        const nf = sessionNfs.find((n) => n.id === it.nfId);
+        opts.push({
+          label: `EAN ${it.xProd.slice(0, 22)} (NF ${nf?.numeroNf})`,
+          code: it.cEan,
+          badge: `${formatQtyCount(it.qConferida)}/${formatQtyCount(it.qCom)}`,
+        });
+      }
+      if (opts.length >= 6) break;
+    }
+
+    const firstLoteItem = pendingItems.find((it) => Boolean(it.lote));
+    if (firstLoteItem?.lote && !seenCodes.has(firstLoteItem.lote)) {
+      opts.push({
+        label: `Fallback Lote ${firstLoteItem.lote} (Marca Revisão)`,
+        code: firstLoteItem.lote,
+        badge: "Revisão",
+        tone: "warning",
+      });
+    }
+
+    for (const v of pendingVols.slice(0, 4)) {
       const nf = sessionNfs.find((n) => n.id === v.notaFiscalId);
       opts.push({
-        label: `Bipar NF ${nf?.numeroNf} (${v.numeroSequencial}/${nf?.quantidadeVolumesEsperada})`,
+        label: `Etiqueta ${v.codigoBarras} (NF ${nf?.numeroNf})`,
         code: v.codigoBarras,
-        badge: v.codigoBarras,
+        badge: `${v.numeroSequencial}/${nf?.quantidadeVolumesEsperada ?? "?"}`,
       });
     }
 
@@ -149,30 +191,50 @@ export default function BipagemEntradaPage() {
       });
     }
     opts.push({
-      label: "Etiqueta / EAN fora desta NF",
-      code: "7899999999999",
-      badge: "Inválido",
-      tone: "warning",
+      label: "Item 9988 não localizado nas NFs",
+      code: "9988",
+      badge: "Não Localiz.",
+      tone: "danger",
     });
     return opts;
   }, [sessionNfItens, sessionVolumes, sessionNfs]);
 
-  const handleScan = async (code: string, method: MetodoLeitura) => {
-    if (!sessao) return;
-    const res = await scanBarcode(sessao.id, code, method);
+  const applyScanOutcome = (
+    res: Awaited<ReturnType<typeof scanBarcode>>,
+    rawCode: string,
+    method: MetodoLeitura
+  ) => {
+    if (res.code === "AMBIGUOUS_MATCH" && res.candidates && res.candidates.length > 0) {
+      if (typeof navigator !== "undefined" && navigator.vibrate) {
+        navigator.vibrate([35, 30, 35]);
+      }
+      setAmbiguousModal({
+        code: rawCode,
+        method,
+        message: res.message,
+        candidates: res.candidates,
+      });
+      return;
+    }
+
     if (!res.ok) {
       playErrorBuzz();
+      if (typeof navigator !== "undefined" && navigator.vibrate) {
+        navigator.vibrate([120, 60, 120]);
+      }
       setLastBanner((prev) => ({
         tone: "danger",
         title:
           res.code === "DUPLICATE_SCAN"
             ? "BLOQUEIO ANTIFRAUDE — DUPLICIDADE"
+            : res.code === "VOLUME_NOT_IN_SESSION"
+            ? "ITEM NÃO LOCALIZADO NAS NFs BIPADAS"
             : "LEITURA RECUSADA",
         detail: res.message,
         key: (prev?.key ?? 0) + 1,
       }));
 
-      const isReopened = (sessao.reabertaCount ?? 0) > 0;
+      const isReopened = (sessao?.reabertaCount ?? 0) > 0;
       const candidateNf =
         sessionNfs.find(
           (n) =>
@@ -181,16 +243,21 @@ export default function BipagemEntradaPage() {
             n.statusConsulta === "PENDENTE_XML"
         ) || (isReopened ? sessionNfs[0] : undefined);
       if (res.code === "VOLUME_NOT_IN_SESSION" && candidateNf) {
-        setPendingBarcodePrompt({ code, targetNfId: candidateNf.id });
+        setPendingBarcodePrompt({ code: rawCode, targetNfId: candidateNf.id });
       }
       return;
     }
 
+    if (res.notaFiscal?.id) {
+      setExpandedNfIds((prev) => ({ ...prev, [res.notaFiscal!.id]: true }));
+    }
+
+    const matchTag = res.requerRevisao ? " • Marcado para Revisão" : "";
     if (res.nfCompleta) {
       playNfCompleteChime();
       setLastBanner((prev) => ({
         tone: "complete",
-        title: `NF ${res.notaFiscal?.numeroNf} 100% CONFERIDA!`,
+        title: `NF ${res.notaFiscal?.numeroNf} 100% CONCLUÍDA!${matchTag}`,
         detail: res.message,
         key: (prev?.key ?? 0) + 1,
       }));
@@ -198,10 +265,55 @@ export default function BipagemEntradaPage() {
       playSuccessBeep();
       setLastBanner((prev) => ({
         tone: "success",
-        title: `Bipagem Confirmada • ${res.bipagem?.conferenteCodigo}`,
+        title: `Bipagem Confirmada • ${res.bipagem?.conferenteCodigo}${matchTag}`,
         detail: res.message,
         key: (prev?.key ?? 0) + 1,
       }));
+    }
+  };
+
+  const handleScan = async (code: string, method: MetodoLeitura) => {
+    if (!sessao) return;
+    const res = await scanBarcode(sessao.id, code, method);
+    applyScanOutcome(res, code, method);
+  };
+
+  const handleSelectAmbiguousCandidate = async (candidate: ScanCandidate) => {
+    if (!sessao || !ambiguousModal) return;
+    const { code, method } = ambiguousModal;
+    setAmbiguousModal(null);
+    const res = await scanBarcode(sessao.id, code, method, {
+      selectedTargetType: candidate.targetType,
+      selectedTargetId: candidate.targetId,
+    });
+    applyScanOutcome(res, code, method);
+  };
+
+  const handleUnlockPhaseTwo = async () => {
+    if (!sessao) return;
+    setStartingPhaseTwo(true);
+    try {
+      const r = await startPhaseTwoBipagem(sessao.id);
+      if (!r.ok) {
+        playErrorBuzz();
+        setLastBanner((prev) => ({
+          tone: "danger",
+          title: "Erro ao liberar Fase 2",
+          detail: r.message || "Não foi possível iniciar a bipagem dos itens.",
+          key: (prev?.key ?? 0) + 1,
+        }));
+      } else {
+        playSuccessBeep();
+        setLastBanner((prev) => ({
+          tone: "success",
+          title: "Fase 2 Liberada!",
+          detail:
+            "Todas as NFs foram confirmadas. Bipe os itens/volumes da carga abaixo.",
+          key: (prev?.key ?? 0) + 1,
+        }));
+      }
+    } finally {
+      setStartingPhaseTwo(false);
     }
   };
 
@@ -342,14 +454,22 @@ export default function BipagemEntradaPage() {
     );
   }
 
-  const totalExpected = sessionNfs.reduce(
-    (a, n) => a + n.quantidadeVolumesEsperada,
-    0
-  );
-  const totalScanned = sessionNfs.reduce(
-    (a, n) => a + n.quantidadeVolumesConferidaEntrada,
-    0
-  );
+  const nfProgressMap = sessionNfs.map((nf) => {
+    const nfVols = sessionVolumes.filter((v) => v.notaFiscalId === nf.id);
+    const nfItems = sessionNfItens.filter((it) => it.nfId === nf.id);
+    return {
+      nf,
+      nfVols,
+      nfItems,
+      stats: getNfProgressStats(nf, nfItems, nfVols),
+    };
+  });
+  const totalExpected = nfProgressMap.reduce((a, b) => a + b.stats.expected, 0);
+  const totalScanned = nfProgressMap.reduce((a, b) => a + b.stats.done, 0);
+  const completedNfsCount = nfProgressMap.filter((x) => x.stats.completed).length;
+  const allNfsComplete =
+    nfProgressMap.length > 0 && completedNfsCount === nfProgressMap.length;
+  const isPhaseOnePending = sessao.status === "ABERTA";
   const isFinished =
     sessao.status === "FINALIZADA" ||
     sessao.status === "FINALIZADA_COM_DIVERGENCIA";
@@ -461,10 +581,39 @@ export default function BipagemEntradaPage() {
           </div>
         )}
 
-        {!isFinished && (
+        {isPhaseOnePending && (
+          <div className="rounded-2xl border-2 border-[#F59E0B] bg-[#FEF3C7] p-4 shadow-xs space-y-3">
+            <div className="flex items-start gap-2.5 text-xs">
+              <Lock className="h-5 w-5 text-[#92400E] shrink-0 mt-0.5" />
+              <div className="space-y-1">
+                <p className="text-sm font-extrabold text-[#0B1C26]">
+                  Fase 1 em Aberto — Bipagem de Itens Bloqueada
+                </p>
+                <p className="text-[#92400E]">
+                  Confirme que todas as {sessionNfs.length} NF(s) da carga foram
+                  lidas para liberar a bipagem automática de itens/volumes na Fase 2.
+                </p>
+              </div>
+            </div>
+            <TactileButton
+              type="button"
+              disabled={startingPhaseTwo}
+              onClick={() => void handleUnlockPhaseTwo()}
+              className="flex h-11 w-full items-center justify-center gap-2 rounded-xl bg-[#0095EB] text-xs sm:text-sm font-bold text-white shadow hover:bg-[#007AC2] disabled:opacity-50"
+            >
+              <span>
+                {startingPhaseTwo
+                  ? "Liberando Fase 2..."
+                  : "Concluir NFs e Iniciar Bipagem dos Itens"}
+              </span>
+            </TactileButton>
+          </div>
+        )}
+
+        {!isFinished && !isPhaseOnePending && (
           <BarcodeCameraScanner
-            title="Câmera de Bipagem de Volumes"
-            subtitle="O sistema identifica automaticamente a NF correspondente ao volume"
+            title="Fase 2 — Câmera de Bipagem de Itens e Volumes"
+            subtitle="Busca antifalha (Etiqueta 1/6 → EAN → c_prod → Lote/Desc.) em todas as NFs da carga"
             mode="VOLUME"
             onDetected={(code, method) => void handleScan(code, method)}
             simulatedOptions={simulatedOptions}
@@ -562,10 +711,17 @@ export default function BipagemEntradaPage() {
 
         <div className="rounded-2xl border border-[#E2E8F0] bg-white p-4 shadow-xs space-y-3">
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <h2 className="text-sm font-bold text-[#0B1C26]">
-              Progresso Simultâneo das NFs ({totalScanned}/{totalExpected} volumes)
-            </h2>
-            {!isFinished && (
+            <div>
+              <h2 className="text-sm font-bold text-[#0B1C26]">
+                Progresso em Tempo Real por NF ({formatQtyCount(totalScanned)} de{" "}
+                {formatQtyCount(totalExpected)} • {completedNfsCount}/
+                {sessionNfs.length} NF concluída(s))
+              </h2>
+              <p className="text-[11px] text-[#64748B]">
+                Toque em qualquer NF para expandir/recolher os itens e conferir horário + CONF-XXXX.
+              </p>
+            </div>
+            {!isFinished && !isPhaseOnePending && (
               <TactileButton
                 type="button"
                 onClick={() => void simulateConcurrentRace()}
@@ -578,48 +734,62 @@ export default function BipagemEntradaPage() {
           </div>
 
           <div className="space-y-3">
-            {sessionNfs.map((nf) => {
-              const nfVols = sessionVolumes.filter(
-                (v) => v.notaFiscalId === nf.id
-              );
-              const nfItems = sessionNfItens.filter((it) => it.nfId === nf.id);
-              const totalItemsQtd = nfItems.reduce((a, b) => a + b.qCom, 0);
-              const doneItemsQtd = nfItems.reduce(
-                (a, b) => a + Math.min(b.qCom, b.qConferida),
-                0
-              );
-
-              const pct =
-                nfItems.length > 0 && totalItemsQtd > 0
-                  ? Math.min(100, Math.round((doneItemsQtd / totalItemsQtd) * 100))
-                  : nf.quantidadeVolumesEsperada > 0
-                  ? Math.min(
-                      100,
-                      Math.round(
-                        (nf.quantidadeVolumesConferidaEntrada /
-                          nf.quantidadeVolumesEsperada) *
-                          100
-                      )
-                    )
-                  : 0;
+            {nfProgressMap.map(({ nf, nfVols, nfItems, stats }) => {
+              const isCte = getDocumentoFiscalInfo(nf.chaveAcesso).tipo === "CTE";
+              const isExpanded = Boolean(expandedNfIds[nf.id]);
+              const pct = stats.pct;
+              const counterLabel = stats.completed
+                ? `${formatQtyCount(stats.expected)} de ${formatQtyCount(
+                    stats.expected
+                  )} (Concluída)`
+                : `${formatQtyCount(stats.done)} de ${formatQtyCount(
+                    stats.expected
+                  )}`;
 
               return (
                 <div
                   key={nf.id}
-                  className="rounded-xl border border-[#E2E8F0] bg-[#F4F7F9] p-3.5"
+                  className={`rounded-xl border transition ${
+                    stats.completed
+                      ? "border-[#10B981]/50 bg-[#D1FAE5]/25"
+                      : isExpanded
+                      ? "border-[#0095EB] bg-white shadow-2xs"
+                      : "border-[#E2E8F0] bg-[#F4F7F9]"
+                  } p-3.5`}
                 >
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <div>
+                  <div
+                    role="button"
+                    tabIndex={0}
+                    onClick={() =>
+                      setExpandedNfIds((prev) => ({
+                        ...prev,
+                        [nf.id]: !prev[nf.id],
+                      }))
+                    }
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter" || e.key === " ") {
+                        e.preventDefault();
+                        setExpandedNfIds((prev) => ({
+                          ...prev,
+                          [nf.id]: !prev[nf.id],
+                        }));
+                      }
+                    }}
+                    className="flex flex-wrap items-center justify-between gap-2 cursor-pointer select-none"
+                  >
+                    <div className="min-w-0 flex-1">
                       <div className="flex flex-wrap items-center gap-2">
-                        {getDocumentoFiscalInfo(nf.chaveAcesso).tipo === "CTE" && (
+                        {isCte && (
                           <span className="rounded bg-[#7C3AED] px-2 py-0.5 font-mono text-[10px] font-extrabold text-white">
                             CT-e
                           </span>
                         )}
                         <span className="font-mono text-sm font-bold text-[#0B1C26]">
-                          {getDocumentoFiscalInfo(nf.chaveAcesso).tipo === "CTE"
-                            ? `CT-e ${nf.numeroNf}`
-                            : `NF ${nf.numeroNf}`}
+                          {isCte ? `CT-e ${nf.numeroNf}` : `NF ${nf.numeroNf}`}
+                        </span>
+                        <span className="rounded-full bg-[#E6F4FD] px-2.5 py-0.5 text-[11px] font-bold text-[#007AC2]">
+                          NF confirmada — {formatQtyCount(stats.expected)}{" "}
+                          {stats.unitLabel}
                         </span>
                         <NfStatusBadge status={nf.status} />
                         {(nf.origemDados === "PENDENTE_XML" ||
@@ -629,26 +799,38 @@ export default function BipagemEntradaPage() {
                             PENDENTE_XML
                           </span>
                         )}
-                        {pct >= 100 && (
+                        {stats.completed && (
                           <AnimatedCheckSvg className="h-4 w-4 text-[#10B981]" />
                         )}
                       </div>
                       <p className="text-xs text-[#64748B] mt-0.5">
+                        {nf.emitenteNomeFantasia || nf.emitenteRazaoSocial} →{" "}
                         {nf.destinatarioNome} —{" "}
                         <strong className="text-[#0B1C26]">
                           {nf.destinatarioCidade}/{nf.destinatarioUf}
                         </strong>
                       </p>
                     </div>
-                    <div className="text-right font-mono text-sm font-extrabold text-[#0B1C26]">
-                      {nf.quantidadeVolumesConferidaEntrada}/
-                      {nf.quantidadeVolumesEsperada} vols
-                      {nfItems.length > 0 && (
-                        <p className="text-[11px] font-bold text-[#007AC2]">
-                          {nfItems.filter((i) => i.status === "CONFERIDO").length}/
-                          {nfItems.length} produtos
-                        </p>
-                      )}
+
+                    <div className="flex items-center gap-2 shrink-0">
+                      <span
+                        className={`rounded-lg px-2.5 py-1 font-mono text-xs sm:text-sm font-black ${
+                          stats.completed
+                            ? "bg-[#10B981] text-white"
+                            : stats.done > 0
+                            ? "bg-[#0095EB] text-white"
+                            : "bg-white border border-[#E2E8F0] text-[#0B1C26]"
+                        }`}
+                      >
+                        {counterLabel}
+                      </span>
+                      <span className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-[#E2E8F0] bg-white text-[#64748B]">
+                        {isExpanded ? (
+                          <ChevronUp className="h-4 w-4" />
+                        ) : (
+                          <ChevronDown className="h-4 w-4" />
+                        )}
+                      </span>
                     </div>
                   </div>
 
@@ -661,18 +843,16 @@ export default function BipagemEntradaPage() {
                     />
                   </div>
 
-                  {nfItems.length > 0 && (
+                  {isExpanded && nfItems.length > 0 && (
                     <div className="mt-3 rounded-xl border border-[#0095EB]/25 bg-white p-3 space-y-2">
                       <div className="flex items-center justify-between text-[11px] font-bold uppercase tracking-wider text-[#007AC2]">
                         <span>
-                          Produtos da NF (c_ean / Manual para SEM GTIN)
+                          Itens da NF (Volume / EAN / c_prod / Lote-Desc.)
                         </span>
-                        <span>
-                          {doneItemsQtd}/{totalItemsQtd} un.
-                        </span>
+                        <span>{counterLabel}</span>
                       </div>
 
-                      <div className="divide-y divide-slate-100">
+                      <div className="max-h-80 overflow-y-auto divide-y divide-slate-100">
                         {nfItems.map((it) => {
                           const isSemGtin =
                             !it.cEan || it.cEan.toUpperCase() === "SEM GTIN";
@@ -704,8 +884,17 @@ export default function BipagemEntradaPage() {
                                         : "bg-slate-100 text-[#64748B]"
                                     }`}
                                   >
-                                    {it.status}
+                                    {isDone
+                                      ? "Conferido"
+                                      : it.status === "DIVERGENTE"
+                                      ? "Divergente"
+                                      : "Pendente"}
                                   </span>
+                                  {it.requerRevisao && (
+                                    <span className="rounded bg-[#FEF3C7] px-1.5 py-0.5 text-[10px] font-bold text-[#92400E] border border-[#F59E0B]/40">
+                                      Revisão (Lote/Desc.)
+                                    </span>
+                                  )}
                                   {it.confirmadoManual && (
                                     <span className="rounded bg-[#E6F4FD] px-1.5 py-0.5 text-[10px] font-semibold text-[#007AC2]">
                                       Confirmação manual
@@ -713,32 +902,34 @@ export default function BipagemEntradaPage() {
                                   )}
                                 </div>
                                 <p className="font-mono text-[11px] text-[#64748B]">
-                                  Cód: {it.cProd} • EAN:{" "}
+                                  c_prod: <strong className="text-[#0B1C26]">{it.cProd}</strong>{" "}
+                                  • EAN:{" "}
                                   <strong
                                     className={
-                                      isSemGtin
-                                        ? "text-[#F59E0B]"
-                                        : "text-[#0B1C26]"
+                                      isSemGtin ? "text-[#F59E0B]" : "text-[#0B1C26]"
                                     }
                                   >
                                     {it.cEan}
-                                  </strong>{" "}
-                                  • Progresso:{" "}
-                                  <strong className="text-[#007AC2]">
-                                    {it.qConferida}/{it.qCom} {it.uCom}
                                   </strong>
-                                  {it.conferidoPor
-                                    ? ` • ${it.conferidoPor}`
-                                    : ""}
+                                  {it.lote ? ` • Lote: ${it.lote}` : ""} • Progresso:{" "}
+                                  <strong className="text-[#007AC2]">
+                                    {formatQtyCount(it.qConferida)}/
+                                    {formatQtyCount(it.qCom)} {it.uCom}
+                                  </strong>
+                                  {(it.conferidoEm || it.conferidoPor) && (
+                                    <span className="text-[#065F46]">
+                                      {" "}
+                                      • {it.conferidoEm ? formatDateTimeBR(it.conferidoEm) : ""}
+                                      {it.conferidoPor ? ` (${it.conferidoPor})` : ""}
+                                    </span>
+                                  )}
                                 </p>
                               </div>
 
-                              {!isFinished && !isDone && (
+                              {!isFinished && !isPhaseOnePending && !isDone && (
                                 <TactileButton
                                   type="button"
-                                  onClick={() =>
-                                    void handleManualItemConfirm(it.id)
-                                  }
+                                  onClick={() => void handleManualItemConfirm(it.id)}
                                   className={`shrink-0 rounded-lg px-2.5 py-1.5 text-[11px] font-bold transition ${
                                     isSemGtin
                                       ? "bg-[#FEF3C7] text-[#92400E] border border-[#F59E0B]/40 hover:bg-[#FDE68A]"
@@ -757,25 +948,32 @@ export default function BipagemEntradaPage() {
                     </div>
                   )}
 
-                  <div className="mt-2.5 flex flex-wrap gap-1.5">
-                    {nfVols.map((v) => (
-                      <span
-                        key={v.id}
-                        className={`inline-flex items-center gap-1 rounded-md border px-2 py-0.5 font-mono text-[11px] ${
-                          v.conferidoEntrada
-                            ? "border-[#10B981]/40 bg-[#D1FAE5] text-[#065F46] font-semibold"
-                            : "border-[#E2E8F0] bg-white text-[#64748B]"
-                        }`}
-                      >
-                        <span>
-                          {v.codigoBarras}
-                          {v.conferidoEntrada
-                            ? ` • ${v.conferidoEntradaCodigo}`
-                            : ""}
+                  {isExpanded && (
+                    <div className="mt-2.5 flex flex-wrap gap-1.5">
+                      {nfVols.map((v) => (
+                        <span
+                          key={v.id}
+                          className={`inline-flex items-center gap-1 rounded-md border px-2 py-0.5 font-mono text-[11px] ${
+                            v.conferidoEntrada
+                              ? "border-[#10B981]/40 bg-[#D1FAE5] text-[#065F46] font-semibold"
+                              : "border-[#E2E8F0] bg-white text-[#64748B]"
+                          }`}
+                        >
+                          <span>
+                            {v.codigoBarras} (Vol {v.numeroSequencial}/
+                            {nf.quantidadeVolumesEsperada}) —{" "}
+                            {v.conferidoEntrada
+                              ? `Conferido • ${
+                                  v.conferidoEntradaEm
+                                    ? formatDateTimeBR(v.conferidoEntradaEm)
+                                    : ""
+                                } (${v.conferidoEntradaCodigo})`
+                              : "Pendente"}
+                          </span>
                         </span>
-                      </span>
-                    ))}
-                  </div>
+                      ))}
+                    </div>
+                  )}
                 </div>
               );
             })}
@@ -799,18 +997,101 @@ export default function BipagemEntradaPage() {
           />
         )}
 
-        {!isFinished && (
+        {!isFinished && !isPhaseOnePending && (
           <TactileButton
             type="button"
             disabled={closingProgress}
             onClick={() => void handleFinish()}
-            className="flex h-12 w-full items-center justify-center gap-2 rounded-xl bg-[#0B1C26] text-sm font-bold text-white shadow hover:bg-[#132A38] disabled:opacity-60"
+            className={`flex h-12 w-full items-center justify-center gap-2 rounded-xl text-sm font-bold text-white shadow ${
+              allNfsComplete
+                ? "bg-[#10B981] hover:bg-[#059669]"
+                : "bg-[#0B1C26] hover:bg-[#132A38]"
+            } disabled:opacity-60`}
           >
-            <Flag className="h-4 w-4 text-[#00B4D8]" />
-            <span>Fechar Conferência da Carga</span>
+            <Flag className="h-4 w-4 text-[#E6F4FD]" />
+            <span>
+              {allNfsComplete
+                ? "Fechar Conferência (100% Conferida)"
+                : "Fechar Conferência da Carga (Itens Pendentes)"}
+            </span>
           </TactileButton>
         )}
       </div>
+
+      {ambiguousModal && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-[#0B1C26]/75 p-4"
+          role="dialog"
+          aria-modal="true"
+        >
+          <div className="w-full max-w-lg rounded-2xl border-2 border-[#0095EB] bg-white p-5 shadow-2xl space-y-4">
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <span className="inline-flex rounded-full bg-[#E6F4FD] px-2.5 py-0.5 font-mono text-[11px] font-bold text-[#007AC2]">
+                  Seletor Rápido de 1 Toque • Código {ambiguousModal.code}
+                </span>
+                <h3 className="mt-1.5 text-base font-bold text-[#0B1C26]">
+                  Qual NF recebeu este volume?
+                </h3>
+                <p className="text-xs text-[#64748B] mt-0.5">
+                  {ambiguousModal.message}
+                </p>
+              </div>
+            </div>
+
+            <div className="max-h-72 overflow-y-auto space-y-2">
+              {ambiguousModal.candidates.map((cand) => {
+                const layerLabel: Record<MatchLayer, string> = {
+                  VOLUME_ETIQUETA: "Etiqueta Vol.",
+                  C_EAN: "GTIN / EAN",
+                  C_PROD: "c_prod NF",
+                  FALLBACK_LOTE_DESCRICAO: "Revisão Lote/Desc.",
+                  CONFIRMACAO_MANUAL: "Manual",
+                };
+                return (
+                  <TactileButton
+                    key={`${cand.targetType}-${cand.targetId}`}
+                    type="button"
+                    onClick={() => void handleSelectAmbiguousCandidate(cand)}
+                    className="w-full rounded-xl border-2 border-[#E2E8F0] bg-[#F4F7F9] p-3.5 text-left transition hover:border-[#0095EB] hover:bg-[#E6F4FD]"
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="font-mono text-sm font-black text-[#0B1C26]">
+                        NF {cand.numeroNf} — {cand.emitenteNome}
+                      </span>
+                      <span
+                        className={`rounded-md px-2 py-0.5 text-[10px] font-bold ${
+                          cand.requerRevisao
+                            ? "bg-[#FEF3C7] text-[#92400E]"
+                            : "bg-[#0B1C26] text-[#00B4D8]"
+                        }`}
+                      >
+                        {layerLabel[cand.matchLayer]}
+                      </span>
+                    </div>
+                    <p className="mt-1 text-xs font-semibold text-[#0B1C26]">
+                      {cand.descricao}
+                    </p>
+                    <p className="mt-0.5 font-mono text-[11px] font-bold text-[#007AC2]">
+                      Progresso atual: {cand.progressoTexto} • Toque para confirmar nesta NF →
+                    </p>
+                  </TactileButton>
+                );
+              })}
+            </div>
+
+            <div className="flex justify-end">
+              <button
+                type="button"
+                onClick={() => setAmbiguousModal(null)}
+                className="rounded-xl border border-[#E2E8F0] px-4 py-2 text-xs font-semibold text-[#64748B] hover:bg-[#F4F7F9]"
+              >
+                Cancelar Leitura
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {divergenceModal && (
         <div
@@ -836,18 +1117,25 @@ export default function BipagemEntradaPage() {
             </div>
 
             <div className="space-y-2 rounded-xl bg-[#FEE2E2] p-3 text-xs border border-[#EF4444]/30">
-              {divergenceModal.missingNfs.map((nf) => (
-                <div key={nf.id} className="flex items-center justify-between">
-                  <span className="font-mono font-bold text-[#991B1B]">
-                    NF {nf.numeroNf} —{" "}
-                    {nf.emitenteNomeFantasia || nf.emitenteRazaoSocial}
-                  </span>
-                  <span className="font-bold text-[#EF4444]">
-                    {nf.quantidadeVolumesConferidaEntrada}/
-                    {nf.quantidadeVolumesEsperada} vols
-                  </span>
-                </div>
-              ))}
+              {divergenceModal.missingNfs.map((nf) => {
+                const st = getNfProgressStats(
+                  nf,
+                  sessionNfItens.filter((it) => it.nfId === nf.id),
+                  sessionVolumes.filter((v) => v.notaFiscalId === nf.id)
+                );
+                return (
+                  <div key={nf.id} className="flex items-center justify-between">
+                    <span className="font-mono font-bold text-[#991B1B]">
+                      NF {nf.numeroNf} —{" "}
+                      {nf.emitenteNomeFantasia || nf.emitenteRazaoSocial}
+                    </span>
+                    <span className="font-bold text-[#EF4444]">
+                      {formatQtyCount(st.done)} de {formatQtyCount(st.expected)}{" "}
+                      {st.unitLabel}
+                    </span>
+                  </div>
+                );
+              })}
             </div>
 
             <div>

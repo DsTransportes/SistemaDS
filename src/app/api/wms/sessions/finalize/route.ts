@@ -72,16 +72,53 @@ export async function POST(request: Request) {
       .eq("sessao_entrada_id", sessaoId)
       .eq("ativo", true);
 
+    const nfIds = (missingRows ?? []).map((r) => String(r.id));
+    const { data: nfItemRows } =
+      nfIds.length > 0
+        ? await ctx.supabase
+            .from("nf_itens")
+            .select("nf_id, status, q_conferida")
+            .in("nf_id", nfIds)
+            .eq("ativo", true)
+        : { data: [] };
+
+    const itemsByNf = new Map<
+      string,
+      Array<{ status: string; q_conferida: number }>
+    >();
+    for (const row of nfItemRows ?? []) {
+      const id = String(row.nf_id);
+      const list = itemsByNf.get(id) ?? [];
+      list.push({
+        status: String(row.status),
+        q_conferida: Number(row.q_conferida ?? 0),
+      });
+      itemsByNf.set(id, list);
+    }
+
     const emptySess = new Map();
     const emptyUsers = new Map();
     const missingNfs = (missingRows ?? [])
       .map((r) =>
         mapNotaFiscalRow(r as Record<string, unknown>, emptySess, emptyUsers)
       )
-      .filter(
-        (n) =>
-          n.quantidadeVolumesConferidaEntrada < n.quantidadeVolumesEsperada
-      );
+      .filter((n) => {
+        const its = itemsByNf.get(n.id) ?? [];
+        if (its.length > 0) {
+          const anyItemChecked = its.some((i) => i.q_conferida > 0);
+          const allConferidos = its.every((i) => i.status === "CONFERIDO");
+          if (allConferidos) return false;
+          if (
+            !anyItemChecked &&
+            n.quantidadeVolumesEsperada > 0 &&
+            n.quantidadeVolumesConferidaEntrada >= n.quantidadeVolumesEsperada
+          ) {
+            return false;
+          }
+          return true;
+        }
+        return n.quantidadeVolumesConferidaEntrada < n.quantidadeVolumesEsperada;
+      });
 
     return NextResponse.json(
       {
