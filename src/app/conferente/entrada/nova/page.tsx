@@ -59,12 +59,22 @@ export default function NovaEntradaPage() {
   const router = useRouter();
   const xmlInputRef = useRef<HTMLInputElement | null>(null);
   const motoristaInputRef = useRef<HTMLInputElement | null>(null);
+  const placaInputRef = useRef<HTMLInputElement | null>(null);
   const [mdfeAlert, setMdfeAlert] = useState<{
     chaveAcesso: string;
     numeroMdfe: string;
     serie: string;
     cnpj: string;
   } | null>(null);
+  const [linkedMdfes, setLinkedMdfes] = useState<
+    Array<{
+      chaveAcesso: string;
+      numeroMdfe: string;
+      serie: string;
+      cnpj: string;
+    }>
+  >([]);
+  const [mdfeToast, setMdfeToast] = useState<string | null>(null);
   const {
     state,
     resolveAuxiliaryCandidate,
@@ -105,11 +115,18 @@ export default function NovaEntradaPage() {
             placaVeiculo?: string;
             auxiliares?: AuxiliaryCandidate[];
             scannedNfs?: NFeParsedData[];
+            linkedMdfes?: Array<{
+              chaveAcesso: string;
+              numeroMdfe: string;
+              serie: string;
+              cnpj: string;
+            }>;
           };
           if (draft.motoristaNome) setMotoristaNome(draft.motoristaNome);
           if (draft.placaVeiculo) setPlacaVeiculo(draft.placaVeiculo);
           if (Array.isArray(draft.auxiliares)) setAuxiliares(draft.auxiliares);
           if (Array.isArray(draft.scannedNfs)) setScannedNfs(draft.scannedNfs);
+          if (Array.isArray(draft.linkedMdfes)) setLinkedMdfes(draft.linkedMdfes);
         }
       } catch {
         // ignore
@@ -130,12 +147,19 @@ export default function NovaEntradaPage() {
           placaVeiculo,
           auxiliares,
           scannedNfs,
+          linkedMdfes,
         })
       );
     } catch {
       // ignore
     }
-  }, [motoristaNome, placaVeiculo, auxiliares, scannedNfs]);
+  }, [motoristaNome, placaVeiculo, auxiliares, scannedNfs, linkedMdfes]);
+
+  useEffect(() => {
+    if (!mdfeToast) return;
+    const t = setTimeout(() => setMdfeToast(null), 4000);
+    return () => clearTimeout(t);
+  }, [mdfeToast]);
 
   const simulatedNfeOptions: SimulatedBarcodeOption[] = useMemo(() => {
     const k1 = buildValidNfeKey({
@@ -433,6 +457,42 @@ export default function NovaEntradaPage() {
     }
   };
 
+  const handleMdfePrimaryAction = () => {
+    if (!mdfeAlert) return;
+    const driverFilled = motoristaNome.trim().length > 0;
+    const plateFilled = placaVeiculo.trim().length > 0;
+    if (driverFilled && plateFilled) {
+      const current = mdfeAlert;
+      setLinkedMdfes((prev) =>
+        prev.some((m) => m.chaveAcesso === current.chaveAcesso)
+          ? prev
+          : [...prev, current]
+      );
+      setMdfeAlert(null);
+      playSuccessBeep();
+      const toastMsg = `MDF-e nº ${current.numeroMdfe} vinculado à carga`;
+      setMdfeToast(toastMsg);
+      setScanFeedback((prev) => ({
+        type: "success",
+        text: `${toastMsg}. Continue bipando as DANFEs individuais (NF-e 55).`,
+        key: (prev?.key ?? 0) + 1,
+      }));
+      return;
+    }
+
+    const targetInput = !driverFilled
+      ? motoristaInputRef.current
+      : placaInputRef.current;
+    targetInput?.scrollIntoView({
+      behavior: "smooth",
+      block: "center",
+    });
+    targetInput?.focus();
+  };
+
+  const hasDriverAndPlateForMdfe =
+    motoristaNome.trim().length > 0 && placaVeiculo.trim().length > 0;
+
   return (
     <AppShell
       requiredArea="CONFERENTE"
@@ -510,6 +570,7 @@ export default function NovaEntradaPage() {
                 Placa do Veículo *
               </label>
               <input
+                ref={placaInputRef}
                 type="text"
                 maxLength={10}
                 value={placaVeiculo}
@@ -661,16 +722,14 @@ export default function NovaEntradaPage() {
               <div className="flex flex-wrap gap-2 pt-0.5">
                 <TactileButton
                   type="button"
-                  onClick={() => {
-                    motoristaInputRef.current?.scrollIntoView({
-                      behavior: "smooth",
-                      block: "center",
-                    });
-                    motoristaInputRef.current?.focus();
-                  }}
+                  onClick={handleMdfePrimaryAction}
                   className="inline-flex items-center gap-1.5 rounded-lg bg-[#0B1C26] px-3 py-1.5 text-[11px] font-bold text-white hover:bg-[#132A38]"
                 >
-                  <span>Cadastrar Carga / Motorista / Placa</span>
+                  <span>
+                    {hasDriverAndPlateForMdfe
+                      ? "Vincular MDF-e à Carga Atual"
+                      : "Cadastrar Carga / Motorista / Placa"}
+                  </span>
                 </TactileButton>
                 <TactileButton
                   type="button"
@@ -687,6 +746,34 @@ export default function NovaEntradaPage() {
                   <span>Bipar DANFEs Individuais (NF-e 55)</span>
                 </TactileButton>
               </div>
+            </div>
+          )}
+
+          {linkedMdfes.length > 0 && (
+            <div className="flex flex-wrap items-center gap-2 rounded-xl border border-[#F59E0B]/40 bg-[#FEF3C7]/45 px-3.5 py-2 text-[11px] text-[#0B1C26]">
+              <span className="font-bold text-[#92400E]">
+                Manifesto(s) vinculado(s) à carga:
+              </span>
+              {linkedMdfes.map((m) => (
+                <span
+                  key={m.chaveAcesso}
+                  className="inline-flex items-center gap-1 rounded-md bg-white px-2 py-0.5 font-mono font-bold text-[#0B1C26] border border-[#F59E0B]/40"
+                >
+                  MDF-e nº {m.numeroMdfe}
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setLinkedMdfes((prev) =>
+                        prev.filter((x) => x.chaveAcesso !== m.chaveAcesso)
+                      )
+                    }
+                    className="ml-1 text-[#92400E] hover:text-[#EF4444]"
+                    aria-label="Desvincular MDF-e"
+                  >
+                    ×
+                  </button>
+                </span>
+              ))}
             </div>
           )}
 
@@ -996,6 +1083,17 @@ export default function NovaEntradaPage() {
           </TactileButton>
         </section>
       </div>
+
+      {mdfeToast && (
+        <div
+          role="status"
+          aria-live="polite"
+          className="fixed bottom-5 left-1/2 z-50 flex -translate-x-1/2 items-center gap-2 rounded-full border border-[#10B981]/50 bg-[#0B1C26] px-4 py-2.5 text-xs font-bold text-white shadow-xl"
+        >
+          <CheckCircle2 className="h-4 w-4 text-[#10B981] shrink-0" />
+          <span>{mdfeToast}</span>
+        </div>
+      )}
     </AppShell>
   );
 }
