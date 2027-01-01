@@ -474,6 +474,9 @@ export interface WmsStoreState {
   registrosEnviados: RegistroEnviado[];
   auditoriaLogs: AuditoriaLog[];
   alertasModalAckSessionId?: string | null;
+  pendingE6ExceptionsCount?: number;
+  e6Movimentacoes?: MovimentacaoSaidaE6[];
+  e6Exceptions?: LogExcecaoSaidaE6[];
 }
 
 export interface MotoristaCadastro {
@@ -507,10 +510,25 @@ export interface MovimentacaoSaidaE6 {
   cidadeUf: string;
   motoristaId?: string | null;
   conferenteSaidaId: string;
+  cargaVeiculo?: string | null;
   dataHoraSaida: string;
   status: "OK" | "ESTORNO";
   estornoDeId?: string | null;
   estornoMotivo?: string | null;
+}
+
+export interface MovimentacaoSaidaE6Rich extends MovimentacaoSaidaE6 {
+  itemDescricao?: string | null;
+  numeroNfOrigem?: string | null;
+  emitenteOrigem?: string | null;
+  destinatarioOrigem?: string | null;
+  dataEntradaOrigem?: string | null;
+  rotaNome?: string | null;
+  rotaCodigo?: string | null;
+  motoristaNome?: string | null;
+  conferenteNome?: string | null;
+  conferenteCodigo?: string | null;
+  estornada?: boolean;
 }
 
 export interface LogExcecaoSaidaE6 {
@@ -521,13 +539,31 @@ export interface LogExcecaoSaidaE6 {
   cidadeUf?: string | null;
   motoristaId?: string | null;
   conferenteSaidaId: string;
+  cargaVeiculo?: string | null;
   dataHoraBip: string;
-  status: "PENDENTE" | "EM_ANALISE" | "RESOLVIDO" | "RESOLVIDA" | "DESCARTADO" | "CANCELADO";
+  status:
+    | "PENDENTE"
+    | "EM_ANALISE"
+    | "REGULARIZADO"
+    | "RESOLVIDO"
+    | "RESOLVIDA"
+    | "DESCARTADO"
+    | "CANCELADO";
   resolucaoTipo?: string | null;
   chaveNfeVinculada?: string | null;
   observacaoAdm?: string | null;
   resolvidoPorId?: string | null;
   resolvidoEm?: string | null;
+}
+
+export interface ExcecaoSaidaE6Rich extends LogExcecaoSaidaE6 {
+  rotaNome?: string | null;
+  rotaCodigo?: string | null;
+  motoristaNome?: string | null;
+  conferenteNome?: string | null;
+  conferenteCodigo?: string | null;
+  resolvidoPorNome?: string | null;
+  resolvidoPorCodigo?: string | null;
 }
 
 export interface SaidaE6ScanResponse {
@@ -536,6 +572,7 @@ export interface SaidaE6ScanResponse {
   entrada_id?: string;
   chave_nfe_origem?: string;
   saldo_restante?: number;
+  carga_veiculo?: string | null;
   motivo?: "SEM_ENTRADA" | "SALDO_ZERADO";
   excecao_id?: string;
 }
@@ -548,4 +585,16 @@ export interface SaidaE6EstornoResponse {
   entrada_id?: string;
   codigo_item: string;
   saldo_restante?: number;
+}
+
+export interface SaidaE6RegularizacaoResponse {
+  status: "REGULARIZADO";
+  resolucao_tipo: "VINCULADO_NF" | "AJUSTE_MANUAL";
+  excecao_id: string;
+  entrada_id?: string;
+  movimentacao_id?: string;
+  chave_nfe_vinculada?: string;
+  numero_nf?: string;
+  saldo_restante?: number;
+  entrada_retroativa_criada?: boolean;
 }

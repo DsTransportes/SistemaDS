@@ -15,6 +15,7 @@ import {
   DEMO_DEFAULT_PASSWORD_HINT,
 } from "@/lib/mock/seed-data";
 import {
+  hasAnyAdminPermission,
   hasPermission,
   isMasterAdminUser,
 } from "@/lib/security/permissions";
@@ -80,6 +81,9 @@ const EMPTY_WMS_STATE: WmsStoreState = {
   documentosVinculados: [],
   registrosEnviados: [],
   auditoriaLogs: [],
+  pendingE6ExceptionsCount: 0,
+  e6Movimentacoes: [],
+  e6Exceptions: [],
 };
 
 export interface AuxiliaryCandidate {
@@ -506,8 +510,21 @@ export function WmsProvider({ children }: { children: React.ReactNode }) {
       };
       window.addEventListener("focus", onFocus);
 
+      // Polling leve de fallback (20s) enquanto aba estiver visível para badge em tempo real
+      const pollId = hasAnyAdminPermission(supabaseUser)
+        ? setInterval(() => {
+            if (
+              typeof document === "undefined" ||
+              document.visibilityState === "visible"
+            ) {
+              void refreshSupabaseState();
+            }
+          }, 20000)
+        : null;
+
       return () => {
         if (debounceTimer) clearTimeout(debounceTimer);
+        if (pollId) clearInterval(pollId);
         window.removeEventListener("focus", onFocus);
         void supabase.removeChannel(channel);
       };

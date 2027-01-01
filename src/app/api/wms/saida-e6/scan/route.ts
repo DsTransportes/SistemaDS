@@ -13,6 +13,7 @@ const scanE6Schema = z.object({
   cidadeUf: z.string().trim().optional().nullable(),
   motoristaId: z.string().uuid().optional().nullable(),
   conferenteId: z.string().uuid().optional().nullable(),
+  cargaVeiculo: z.string().trim().max(80).optional().nullable(),
 });
 
 export async function POST(request: Request) {
@@ -71,6 +72,7 @@ export async function POST(request: Request) {
     p_cidade_uf: parsed.data.cidadeUf ?? null,
     p_motorista_id: parsed.data.motoristaId ?? null,
     p_conferente_id: parsed.data.conferenteId ?? ctx.currentUser.id,
+    p_carga_veiculo: parsed.data.cargaVeiculo ?? null,
   });
 
   if (error) {

@@ -64,6 +64,7 @@ export async function fetchScopedSupabaseContext() {
     hasAnyAdminPermission(currentUser);
   const canViewSent = hasPermission(currentUser, "enviadosExportar");
   const canViewAudit = hasPermission(currentUser, "auditoriaVer");
+  const canViewAdminE6 = hasAnyAdminPermission(currentUser);
 
   const [
     empresaRes,
@@ -80,6 +81,7 @@ export async function fetchScopedSupabaseContext() {
     docVincRes,
     envRes,
     audRes,
+    e6PendingRes,
   ] = await Promise.all([
     supabase.from("empresa_config").select("*").limit(1).maybeSingle(),
     canListUsers
@@ -156,6 +158,12 @@ export async function fetchScopedSupabaseContext() {
           .order("criado_em", { ascending: false })
           .limit(300)
       : Promise.resolve({ data: [] }),
+    canViewAdminE6
+      ? supabase
+          .from("log_excecoes_saida")
+          .select("id", { count: "exact", head: true })
+          .eq("status", "PENDENTE")
+      : Promise.resolve({ count: 0 }),
   ]);
 
   const usuarios = (usuariosRes.data ?? []).map((r) =>
@@ -222,6 +230,7 @@ export async function fetchScopedSupabaseContext() {
     documentosVinculados,
     registrosEnviados,
     auditoriaLogs,
+    pendingE6ExceptionsCount: Number(e6PendingRes.count ?? 0),
   };
 
   return { ok: true as const, supabase, currentUser, state };

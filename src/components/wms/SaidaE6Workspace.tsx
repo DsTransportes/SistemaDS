@@ -121,7 +121,7 @@ function normalizeCidadeUfDisplay(raw: string): string {
 export function SaidaE6Workspace({
   showAdminExceptionsQueue = false,
 }: SaidaE6WorkspaceProps) {
-  const { dataMode, state, currentUser } = useWms();
+  const { dataMode, state, currentUser, refreshSupabaseState } = useWms();
 
   // Metadados Supabase vs extensões locais de protótipo
   const [supabaseRotas, setSupabaseRotas] = useState<RotaExpedicao[]>([]);
@@ -716,6 +716,7 @@ export function SaidaE6Workspace({
           p_cidade_uf: resolvedCidadeUf || null,
           p_motorista_id: selectedMotorista?.id ?? null,
           p_conferente_id: currentUser?.id ?? null,
+          p_carga_veiculo: cargaVeiculo || null,
         });
         if (!error && data) {
           return data as SaidaE6ScanResponse;
@@ -735,6 +736,7 @@ export function SaidaE6Workspace({
           cidadeUf: resolvedCidadeUf || null,
           motoristaId: selectedMotorista?.id ?? null,
           conferenteId: currentUser?.id ?? null,
+          cargaVeiculo: cargaVeiculo || null,
         }),
       });
       const json = (await res.json()) as {
@@ -750,6 +752,7 @@ export function SaidaE6Workspace({
       return json.result;
     },
     [
+      cargaVeiculo,
       currentUser?.id,
       dataMode,
       headerMode,
@@ -868,8 +871,11 @@ export function SaidaE6Workspace({
               },
               ...prev,
             ]);
-          } else if (showAdminExceptionsQueue) {
-            void loadSupabaseMetadata();
+          } else {
+            void refreshSupabaseState();
+            if (showAdminExceptionsQueue) {
+              void loadSupabaseMetadata();
+            }
           }
         }
       } catch (err) {
@@ -889,6 +895,7 @@ export function SaidaE6Workspace({
       dataMode,
       invokeRegistrarSaidaE6,
       loadSupabaseMetadata,
+      refreshSupabaseState,
       resolvedCidadeUf,
       selectedMotorista?.id,
       selectedRota?.id,
@@ -1068,8 +1075,11 @@ export function SaidaE6Workspace({
         `Estorno registrado para ${lastUndoableRow.codigoItem} (histórico preservado)`
       );
 
-      if (dataMode === "supabase" && showAdminExceptionsQueue) {
-        void loadSupabaseMetadata();
+      if (dataMode === "supabase") {
+        void refreshSupabaseState();
+        if (showAdminExceptionsQueue) {
+          void loadSupabaseMetadata();
+        }
       }
     } catch (err) {
       playE6ExceptionBuzz();
@@ -1116,27 +1126,38 @@ export function SaidaE6Workspace({
       return;
     }
 
+    const payload =
+      status === "RESOLVIDO"
+        ? excResolutionKey.trim()
+          ? {
+              action: "regularizar_vinculo_nf",
+              excecaoId,
+              chaveNfe: excResolutionKey.trim(),
+              observacao: excResolutionNote.trim() || null,
+            }
+          : {
+              action: "regularizar_ajuste_manual",
+              excecaoId,
+              observacao:
+                excResolutionNote.trim() || "Regularizado na fila rápida ADM",
+            }
+        : {
+            action: "atualizar_status",
+            excecaoId,
+            status,
+            observacaoAdm: excResolutionNote.trim() || null,
+          };
+
     const res = await fetch("/api/wms/saida-e6/excecoes", {
       method: "PATCH",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        excecaoId,
-        status,
-        resolucaoTipo:
-          status === "RESOLVIDO"
-            ? excResolutionKey.trim()
-              ? "VINCULAR_NFE"
-              : "BAIXA_ADMINISTRATIVA"
-            : status,
-        chaveNfeVinculada: excResolutionKey.trim() || null,
-        observacaoAdm: excResolutionNote.trim() || null,
-      }),
+      body: JSON.stringify(payload),
     });
     if (res.ok) {
       setResolvingExcId(null);
       setExcResolutionKey("");
       setExcResolutionNote("");
-      await loadSupabaseMetadata();
+      await Promise.all([loadSupabaseMetadata(), refreshSupabaseState()]);
     }
   };
 

@@ -19,6 +19,7 @@ import {
   PackageCheck,
   PackagePlus,
   Send,
+  ShieldAlert,
   ShieldCheck,
   Truck,
   Users,
@@ -136,6 +137,11 @@ export function AppShell({
     return p.cor === "VERMELHO" || p.cor === "AMARELO" || p.cor === "SEM_PRAZO";
   }).length;
 
+  const pendingE6Count =
+    dataMode === "supabase"
+      ? state.pendingE6ExceptionsCount ?? 0
+      : (state.e6Exceptions ?? []).filter((e) => e.status === "PENDENTE").length;
+
   const adminNav: Array<{
     href: string;
     label: string;
@@ -167,6 +173,14 @@ export function AppShell({
       shortLabel: "Saída E6",
       icon: Zap,
       perm: "estoqueAutorizarEnvio",
+    },
+    {
+      href: "/admin/excecoes-e6",
+      label: "Exceções E6",
+      shortLabel: "Exceções E6",
+      icon: ShieldAlert,
+      badge: pendingE6Count > 0 ? pendingE6Count : undefined,
+      badgeTone: "bg-[#EF4444] text-white",
     },
     {
       href: "/admin/alertas",
@@ -539,13 +553,22 @@ export function AppShell({
                   key={item.href}
                   href={item.href}
                   onClick={() => triggerHapticTap(10)}
-                  className={`relative shrink-0 rounded-lg px-3 py-1.5 text-xs font-semibold transition ${
+                  className={`relative inline-flex shrink-0 items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold transition ${
                     active
                       ? "bg-[#E6F4FD] text-[#007AC2] ring-1 ring-[#0095EB]/30"
                       : "text-[#64748B]"
                   }`}
                 >
-                  {item.shortLabel}
+                  <span>{item.shortLabel}</span>
+                  {item.badge !== undefined && (
+                    <span
+                      className={`rounded-full px-1.5 py-0.2 text-[10px] font-bold ${
+                        item.badgeTone || "bg-[#EF4444] text-white"
+                      }`}
+                    >
+                      {item.badge}
+                    </span>
+                  )}
                 </Link>
               );
             })}

@@ -3,6 +3,7 @@ import type {
   CteDocumento,
   EmpresaConfig,
   MdfeDocumento,
+  MovimentacaoSaidaE6Rich,
   NotaFiscal,
   RegistroEnviado,
   SessaoConferencia,
@@ -638,6 +639,158 @@ export async function exportConsultaMercadoriaToPDF(params: {
 
   const stamp = new Date().toISOString().slice(0, 10);
   doc.save(`ds-transportes-consulta-mercadoria-${stamp}.pdf`);
+}
+
+export function exportMovimentacoesSaidaToCSV(
+  rows: MovimentacaoSaidaE6Rich[],
+  filenamePrefix = "ds-transportes-wms-auditoria-saidas-e6"
+): void {
+  const headers = [
+    "Data/Hora Saída",
+    "Código Lido",
+    "Descrição Item",
+    "Status",
+    "NF Origem",
+    "Chave NF Origem",
+    "Data Entrada Origem",
+    "Rota",
+    "Cidade/UF",
+    "Motorista",
+    "Conferente Saída",
+    "Carga/Veículo",
+    "Motivo Estorno",
+  ];
+
+  const lines = [
+    headers.map(escapeCsvCell).join(";"),
+    ...rows.map((r) =>
+      [
+        formatDateTimeBR(r.dataHoraSaida),
+        r.codigoItem,
+        r.itemDescricao ?? "",
+        r.estornada ? "OK (ESTORNADA)" : r.status,
+        r.numeroNfOrigem ?? "",
+        r.chaveNfeOrigem ? `'${r.chaveNfeOrigem}` : "",
+        r.dataEntradaOrigem ? formatDateTimeBR(r.dataEntradaOrigem) : "",
+        r.rotaNome ?? "",
+        r.cidadeUf,
+        r.motoristaNome ?? "",
+        r.conferenteCodigo
+          ? `${r.conferenteNome || ""} (${r.conferenteCodigo})`
+          : r.conferenteNome ?? "",
+        r.cargaVeiculo ?? "",
+        r.estornoMotivo ?? "",
+      ]
+        .map(escapeCsvCell)
+        .join(";")
+    ),
+  ];
+
+  const blob = new Blob(["\uFEFF" + lines.join("\r\n")], {
+    type: "text/csv;charset=utf-8;",
+  });
+  triggerDownload(blob, `${filenamePrefix}.csv`);
+}
+
+export function exportMovimentacoesSaidaToExcel(
+  rows: MovimentacaoSaidaE6Rich[],
+  filenamePrefix = "ds-transportes-wms-auditoria-saidas-e6"
+): void {
+  const matrix: (string | number)[][] = [
+    [
+      "Data/Hora Saída",
+      "Código Lido",
+      "Descrição",
+      "Status",
+      "NF Origem",
+      "Chave NF Origem",
+      "Entrada Origem",
+      "Rota",
+      "Cidade/UF",
+      "Motorista",
+      "Conferente",
+      "Carga/Veículo",
+      "Obs/Estorno",
+    ],
+    ...rows.map((r) => [
+      formatDateTimeBR(r.dataHoraSaida),
+      r.codigoItem,
+      r.itemDescricao ?? "",
+      r.estornada ? "OK (ESTORNADA)" : r.status,
+      r.numeroNfOrigem ?? "",
+      r.chaveNfeOrigem || "",
+      r.dataEntradaOrigem ? formatDateTimeBR(r.dataEntradaOrigem) : "",
+      r.rotaNome ?? "",
+      r.cidadeUf,
+      r.motoristaNome ?? "",
+      r.conferenteCodigo
+        ? `${r.conferenteNome || ""} (${r.conferenteCodigo})`
+        : r.conferenteNome ?? "",
+      r.cargaVeiculo ?? "",
+      r.estornoMotivo ?? "",
+    ]),
+  ];
+
+  const xlsxBytes = buildMinimalXlsx("Auditoria Saidas E6", matrix);
+  const blob = new Blob([xlsxBytes as BlobPart], {
+    type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+  });
+  triggerDownload(blob, `${filenamePrefix}.xlsx`);
+}
+
+export async function exportMovimentacoesSaidaToPDF(
+  rows: MovimentacaoSaidaE6Rich[],
+  periodoLabel: string,
+  empresaConfig?: EmpresaConfig | null,
+  filenamePrefix = "ds-transportes-wms-auditoria-saidas-e6"
+): Promise<void> {
+  const [{ jsPDF }, autoTableModule] = await Promise.all([
+    import("jspdf"),
+    import("jspdf-autotable"),
+  ]);
+  const autoTable = autoTableModule.default;
+
+  const doc = new jsPDF({ orientation: "landscape", unit: "mm", format: "a4" });
+  const startY = await renderCompanyCenteredHeader(doc, {
+    empresa: empresaConfig,
+    titulo: "AUDITORIA DE SAÍDAS E RASTREIO FIFO (ETAPA E6)",
+    subtitulo: `Período: ${periodoLabel}   |   Movimentações: ${rows.length}`,
+  });
+
+  autoTable(doc, {
+    startY: startY + 1.5,
+    head: [
+      [
+        "Data/Hora",
+        "Código Lido",
+        "Status",
+        "NF / Origem",
+        "Cidade/UF / Rota",
+        "Motorista",
+        "Conferente",
+        "Carga/Veículo",
+      ],
+    ],
+    body: rows.map((r) => [
+      formatDateTimeBR(r.dataHoraSaida),
+      r.itemDescricao ? `${r.codigoItem}\n${r.itemDescricao}` : r.codigoItem,
+      r.estornada ? "OK\n(Estornada)" : r.status,
+      r.numeroNfOrigem
+        ? `NF ${r.numeroNfOrigem}\n${r.chaveNfeOrigem.slice(-12)}`
+        : r.chaveNfeOrigem || "—",
+      r.rotaNome ? `${r.cidadeUf}\n${r.rotaNome}` : r.cidadeUf || "—",
+      r.motoristaNome || "—",
+      r.conferenteCodigo
+        ? `${r.conferenteNome || ""}\n(${r.conferenteCodigo})`
+        : r.conferenteNome || "—",
+      r.cargaVeiculo || "—",
+    ]),
+    styles: { fontSize: 7.5, cellPadding: 2.2, valign: "middle" },
+    headStyles: { fillColor: [11, 28, 38], textColor: 255, fontStyle: "bold" },
+    alternateRowStyles: { fillColor: [244, 247, 249] },
+  });
+
+  doc.save(`${filenamePrefix}.pdf`);
 }
 
 function triggerDownload(blob: Blob, filename: string): void {
