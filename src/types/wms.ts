@@ -1,5 +1,7 @@
 export type PerfilUsuario = "ADMIN" | "AUTORIZADO_GESTAO" | "CONFERENTE";
 
+export type RoleUsuario = "ADM" | "ESCRITORIO" | "CONFERENTE";
+
 export type PermissaoKey =
   | "conferenciaEntrada"
   | "conferenciaSaida"
@@ -65,6 +67,7 @@ export interface Usuario {
   nome: string;
   email: string;
   perfil: PerfilUsuario;
+  role?: RoleUsuario;
   isMasterAdmin: boolean;
   permissoes: PermissoesUsuario;
   codigoPessoal: string; // Ex.: CONF-4829, ADM-0001
@@ -78,6 +81,7 @@ export interface Usuario {
   ultimoLoginEm?: string | null;
   criadoPor?: string | null;
   criadoEm: string;
+  createdAt?: string;
   atualizadoEm: string;
 }
 
@@ -271,6 +275,17 @@ export interface AuditoriaLog {
   dadosAnteriores?: Record<string, unknown> | null;
   dadosNovos?: Record<string, unknown> | null;
   criadoEm: string;
+}
+
+export interface AuditLog {
+  id: string;
+  atorId?: string | null;
+  acao: string;
+  alvoTipo: string;
+  alvoId?: string | null;
+  detalhesJson: Record<string, unknown>;
+  ipOrigem?: string | null;
+  createdAt: string;
 }
 
 export interface NFeParsedData {
@@ -473,6 +488,7 @@ export interface WmsStoreState {
   documentosVinculados: DocumentoVinculado[];
   registrosEnviados: RegistroEnviado[];
   auditoriaLogs: AuditoriaLog[];
+  auditLogs?: AuditLog[];
   alertasModalAckSessionId?: string | null;
   pendingE6ExceptionsCount?: number;
   e6Movimentacoes?: MovimentacaoSaidaE6[];

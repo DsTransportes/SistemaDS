@@ -1,5 +1,5 @@
 import { NextResponse } from "next/server";
-import { hasAnyAdminPermission, hasPermission } from "@/lib/security/permissions";
+import { hasPermission, isEscritorioOrAdm } from "@/lib/security/permissions";
 import { reopenSessionSchema } from "@/lib/security/validation";
 import { ensureSupabaseApiContext } from "@/lib/supabase/api-helpers";
 
@@ -34,7 +34,7 @@ export async function POST(request: Request) {
   const { ctx } = guard;
   if (
     !hasPermission(ctx.currentUser, "conferenciaEntrada") &&
-    !hasAnyAdminPermission(ctx.currentUser)
+    !isEscritorioOrAdm(ctx.currentUser)
   ) {
     return NextResponse.json(
       {

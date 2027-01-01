@@ -35,16 +35,19 @@ import { SkeletonCard } from "@/components/ux/LaborIllusionProgress";
 import { computePrazoInfo } from "@/lib/nfe-parser";
 import {
   getDefaultLandingRoute,
+  getUserRole,
   hasAnyAdminPermission,
   hasAnyWarehousePermission,
   hasPermission,
-  isMasterAdminUser,
+  isAdmUser,
+  isEscritorioOrAdm,
 } from "@/lib/security/permissions";
-import type { PermissaoKey } from "@/types/wms";
+import type { PermissaoKey, RoleUsuario } from "@/types/wms";
 
 interface AppShellProps {
   children: React.ReactNode;
   requiredArea: "ADMIN" | "CONFERENTE";
+  requiredRole?: RoleUsuario | RoleUsuario[];
   requiredPermission?: PermissaoKey;
   title: string;
   subtitle?: string;
@@ -53,6 +56,7 @@ interface AppShellProps {
 export function AppShell({
   children,
   requiredArea,
+  requiredRole,
   requiredPermission,
   title,
   subtitle,
@@ -69,16 +73,26 @@ export function AppShell({
   } = useWms();
   const [mobileMenuOpen, setMobileMenuOpen] = React.useState(false);
 
-  const isMaster = isMasterAdminUser(currentUser);
-  const userHasAdminAccess = hasAnyAdminPermission(currentUser);
+  const isMaster = isAdmUser(currentUser);
+  const currentRole = getUserRole(currentUser);
+  const userHasAdminAccess =
+    isEscritorioOrAdm(currentUser) || hasAnyAdminPermission(currentUser);
   const userHasWarehouseAccess = hasAnyWarehousePermission(currentUser);
+  const hasRequiredRole = requiredRole
+    ? Boolean(
+        currentRole &&
+          (Array.isArray(requiredRole)
+            ? requiredRole.includes(currentRole)
+            : currentRole === requiredRole)
+      )
+    : true;
   const hasRequiredPermission = requiredPermission
     ? hasPermission(currentUser, requiredPermission)
     : true;
   const areaAuthorized =
     requiredArea === "ADMIN" ? userHasAdminAccess : userHasWarehouseAccess;
   const isAuthorized = Boolean(
-    currentUser && areaAuthorized && hasRequiredPermission
+    currentUser && areaAuthorized && hasRequiredRole && hasRequiredPermission
   );
 
   useEffect(() => {
@@ -87,7 +101,7 @@ export function AppShell({
       router.replace("/login");
       return;
     }
-    if (!areaAuthorized || !hasRequiredPermission) {
+    if (!areaAuthorized || !hasRequiredRole || !hasRequiredPermission) {
       const fallback = getDefaultLandingRoute(currentUser);
       if (fallback !== pathname) {
         router.replace(fallback);
@@ -99,6 +113,7 @@ export function AppShell({
     ready,
     currentUser,
     areaAuthorized,
+    hasRequiredRole,
     hasRequiredPermission,
     pathname,
     router,
@@ -148,6 +163,8 @@ export function AppShell({
     shortLabel: string;
     icon: typeof Activity;
     perm?: PermissaoKey;
+    admOnly?: boolean;
+    roles?: RoleUsuario[];
     badge?: number;
     badgeTone?: string;
   }> = [
@@ -179,6 +196,7 @@ export function AppShell({
       label: "Exceções E6",
       shortLabel: "Exceções E6",
       icon: ShieldAlert,
+      roles: ["ADM", "ESCRITORIO"],
       badge: pendingE6Count > 0 ? pendingE6Count : undefined,
       badgeTone: "bg-[#EF4444] text-white",
     },
@@ -209,9 +227,10 @@ export function AppShell({
     },
     {
       href: "/admin/usuarios",
-      label: isMaster ? "Acessos & Permissões (ADM)" : "Cadastrar Conferentes",
+      label: "Acessos & Permissões (ADM)",
       shortLabel: "Acessos",
       icon: Users,
+      admOnly: true,
       perm: "criarAcessosConferente",
     },
     {
@@ -226,12 +245,17 @@ export function AppShell({
       label: "Dados da Empresa",
       shortLabel: "Empresa",
       icon: Building2,
+      admOnly: true,
     },
   ];
 
-  const visibleAdminNav = adminNav.filter((item) =>
-    item.perm ? hasPermission(currentUser, item.perm) : userHasAdminAccess
-  );
+  const visibleAdminNav = adminNav.filter((item) => {
+    if (item.admOnly && !isMaster) return false;
+    if (item.roles && (!currentRole || !item.roles.includes(currentRole))) {
+      return false;
+    }
+    return item.perm ? hasPermission(currentUser, item.perm) : userHasAdminAccess;
+  });
   const firstAdminRoute = visibleAdminNav[0]?.href ?? "/admin/monitoramento";
   const canViewAlertsHeader =
     hasPermission(currentUser, "recebimentoPrazos") ||

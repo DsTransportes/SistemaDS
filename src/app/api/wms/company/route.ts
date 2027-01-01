@@ -1,8 +1,12 @@
 import { NextResponse } from "next/server";
 import { getNfeServerIntegrationStatus } from "@/lib/nfe/nf-data-provider";
-import { hasAnyAdminPermission } from "@/lib/security/permissions";
+import { maskCnpj } from "@/lib/security/masking";
+import { getUserRole } from "@/lib/security/permissions";
 import { empresaConfigSchema } from "@/lib/security/validation";
-import { ensureSupabaseApiContext } from "@/lib/supabase/api-helpers";
+import {
+  ensureSupabaseApiContext,
+  writeServerAuditLog,
+} from "@/lib/supabase/api-helpers";
 import { mapEmpresaConfigRow } from "@/lib/supabase/mappers";
 
 const MAX_LOGO_BYTES = 2 * 1024 * 1024;
@@ -29,12 +33,24 @@ export async function GET(request: Request) {
     );
   }
 
+  const mappedConfig = mapEmpresaConfigRow(
+    (data ?? null) as Record<string, unknown> | null
+  );
+  const role = getUserRole(guard.ctx.currentUser);
+  const safeConfig =
+    role === "CONFERENTE"
+      ? {
+          ...mappedConfig,
+          cnpj: mappedConfig.cnpj ? maskCnpj(mappedConfig.cnpj) : "",
+          telefone: "",
+          email: "",
+        }
+      : mappedConfig;
+
   return NextResponse.json({
     ok: true,
-    empresaConfig: mapEmpresaConfigRow(
-      (data ?? null) as Record<string, unknown> | null
-    ),
-    nfeIntegrationStatus: getNfeServerIntegrationStatus(),
+    empresaConfig: safeConfig,
+    nfeIntegrationStatus: role === "CONFERENTE" ? undefined : getNfeServerIntegrationStatus(),
   });
 }
 
@@ -42,20 +58,11 @@ export async function POST(request: Request) {
   const guard = await ensureSupabaseApiContext(request, {
     rateLimitKey: "wms-company-write",
     rateLimitMax: 30,
+    requireAdm: true,
   });
   if (!guard.ok) return guard.response;
 
-  const { ctx, admin } = guard;
-
-  if (!hasAnyAdminPermission(ctx.currentUser)) {
-    return NextResponse.json(
-      {
-        ok: false,
-        message: "Acesso restrito a ADMIN ou usuário autorizado de gestão.",
-      },
-      { status: 403 }
-    );
-  }
+  const { ctx, admin, ip } = guard;
 
   const contentType = request.headers.get("content-type") || "";
   let rawFields: {
@@ -228,6 +235,15 @@ export async function POST(request: Request) {
       );
     }
 
+    await writeServerAuditLog(admin, ctx.currentUser, {
+      categoria: "OPERACAO",
+      acao: "EMPRESA_CONFIG_ALTERADA",
+      tabelaAfetada: "empresa_config",
+      registroId: String(updated.id),
+      detalhes: `Dados institucionais da empresa (${parsed.data.nomeEmpresa}) atualizados por ${ctx.currentUser.nome}.`,
+      ipOrigem: ip,
+    });
+
     return NextResponse.json({
       ok: true,
       empresaConfig: mapEmpresaConfigRow(updated as Record<string, unknown>),
@@ -246,6 +262,15 @@ export async function POST(request: Request) {
       { status: 400 }
     );
   }
+
+  await writeServerAuditLog(admin, ctx.currentUser, {
+    categoria: "OPERACAO",
+    acao: "EMPRESA_CONFIG_ALTERADA",
+    tabelaAfetada: "empresa_config",
+    registroId: String(inserted.id),
+    detalhes: `Dados institucionais da empresa (${parsed.data.nomeEmpresa}) configurados por ${ctx.currentUser.nome}.`,
+    ipOrigem: ip,
+  });
 
   return NextResponse.json({
     ok: true,

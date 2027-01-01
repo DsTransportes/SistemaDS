@@ -823,6 +823,7 @@ export default function AdminExcecoesE6Page() {
   return (
     <AppShell
       requiredArea="ADMIN"
+      requiredRole={["ADM", "ESCRITORIO"]}
       title="Exceções de Saída (E6) & Auditoria"
       subtitle="Tratativa de itens sem entrada/saldo zerado e rastreio completo de movimentacoes_saida"
     >

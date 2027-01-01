@@ -1,10 +1,23 @@
 import { NextResponse } from "next/server";
-import { checkRateLimit } from "@/lib/security/rate-limit";
+import { z } from "zod";
 import { sanitizeBarcodeOrKeyPostel } from "@/lib/postel";
+import { checkRateLimit } from "@/lib/security/rate-limit";
+import {
+  ensureSupabaseApiContext,
+  extractRequestIp,
+} from "@/lib/supabase/api-helpers";
+
+const ocrEtiquetaSchema = z.object({
+  imageBase64: z
+    .string()
+    .max(5 * 1024 * 1024, "Imagem excede limite permitido.")
+    .optional(),
+  mode: z.enum(["NFE_44", "VOLUME"]).optional(),
+  hintCode: z.string().max(160).optional(),
+});
 
 export async function POST(request: Request) {
-  const ip =
-    request.headers.get("x-forwarded-for")?.split(",")[0]?.trim() || "local";
+  const ip = extractRequestIp(request);
   const rl = checkRateLimit(`ocr-etiqueta:${ip}`, 45);
   if (!rl.allowed) {
     return NextResponse.json(
@@ -13,14 +26,17 @@ export async function POST(request: Request) {
     );
   }
 
-  let body: {
-    imageBase64?: string;
-    mode?: "NFE_44" | "VOLUME";
-    hintCode?: string;
-  } = {};
+  if (process.env.NEXT_PUBLIC_DS_TRANSPORTES_WMS_DATA_MODE === "supabase") {
+    const guard = await ensureSupabaseApiContext(request, {
+      rateLimitKey: "ocr-etiqueta-auth",
+      rateLimitMax: 45,
+    });
+    if (!guard.ok) return guard.response;
+  }
 
+  let rawBody: unknown;
   try {
-    body = (await request.json()) as typeof body;
+    rawBody = await request.json();
   } catch {
     return NextResponse.json(
       { ok: false, error: "Payload JSON inválido." },
@@ -28,10 +44,21 @@ export async function POST(request: Request) {
     );
   }
 
+  const parsed = ocrEtiquetaSchema.safeParse(rawBody);
+  if (!parsed.success) {
+    return NextResponse.json(
+      {
+        ok: false,
+        error: parsed.error.issues[0]?.message || "Parâmetros OCR inválidos.",
+      },
+      { status: 400 }
+    );
+  }
+
+  const body = parsed.data;
   const ocrMode = process.env.DS_TRANSPORTES_WMS_OCR_MODE || "mock";
   const visionApiKey = process.env.DS_TRANSPORTES_WMS_OCR_PROVIDER_API_KEY;
 
-  // Modo produção Google Cloud Vision quando configurado e com imagem base64
   if (ocrMode === "google_vision" && visionApiKey && body.imageBase64) {
     try {
       const content = body.imageBase64.replace(/^data:image\/\w+;base64,/, "");
@@ -81,7 +108,6 @@ export async function POST(request: Request) {
     }
   }
 
-  // Modo mock desacoplado do protótipo (quando chamado diretamente pela API)
   const hint = sanitizeBarcodeOrKeyPostel(body.hintCode || "");
   return NextResponse.json({
     ok: true,

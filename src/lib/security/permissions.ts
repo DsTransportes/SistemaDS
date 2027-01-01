@@ -2,17 +2,9 @@ import type {
   PerfilUsuario,
   PermissaoKey,
   PermissoesUsuario,
+  RoleUsuario,
   Usuario,
 } from "@/types/wms";
-
-export const MASTER_ADMIN_EMAIL = "dstransportescap8@yahoo.com";
-
-export function getMasterAdminEmail(): string {
-  const configured =
-    process.env.DS_TRANSPORTES_WMS_MASTER_ADMIN_EMAIL ||
-    process.env.NEXT_PUBLIC_DS_TRANSPORTES_WMS_MASTER_ADMIN_EMAIL;
-  return (configured || MASTER_ADMIN_EMAIL).trim().toLowerCase();
-}
 
 export interface PermissionDefinition {
   key: PermissaoKey;
@@ -41,7 +33,7 @@ export const PERMISSION_DEFINITIONS: PermissionDefinition[] = [
     label: "Conferência de Saída / Despacho",
     shortLabel: "Saída",
     description:
-      "Abrir conferência de embarque de NFs autorizadas e bipar volumes de saída.",
+      "Abrir conferência de embarque/E6 e bipar volumes de saída com estorno do próprio último bip.",
     group: "OPERACAO",
     allowDelegatedManagerGrant: true,
   },
@@ -60,7 +52,7 @@ export const PERMISSION_DEFINITIONS: PermissionDefinition[] = [
     label: "Recebimento ADM, Box & Prazos",
     shortLabel: "Prazos/Receb.",
     description:
-      "Confirmar recebimento físico, editar Rua/Box, cadastrar/alterar prazos e ver alertas.",
+      "Confirmar recebimento físico, importar XML/PDF, editar Rua/Box, cadastrar prazos e ver alertas.",
     group: "GESTAO",
     allowDelegatedManagerGrant: false,
   },
@@ -70,14 +62,14 @@ export const PERMISSION_DEFINITIONS: PermissionDefinition[] = [
     label: "Estoque, Rastreio & Autorizar Envio",
     shortLabel: "Estoque/Envio",
     description:
-      "Pesquisar estoque no galpão e autorizar notas para conferência de saída.",
+      "Pesquisar estoque no galpão, regularizar Exceções E6 e autorizar notas para saída.",
     group: "GESTAO",
     allowDelegatedManagerGrant: false,
   },
   {
     key: "enviadosExportar",
     dbKey: "enviados_exportar",
-    label: "Registro de Enviados & Exportação",
+    label: "Registro de Enviados & Exportação PDF",
     shortLabel: "Enviados/PDF",
     description:
       "Consultar histórico definitivo de expedições e exportar CSV, Excel ou PDF.",
@@ -90,17 +82,17 @@ export const PERMISSION_DEFINITIONS: PermissionDefinition[] = [
     label: "Logs Imutáveis de Auditoria",
     shortLabel: "Auditoria",
     description:
-      "Visualizar histórico completo de usuários, prazos e tentativas antifraude.",
+      "Visualizar histórico completo de usuários, acessos, regularizações E6, estornos e antifraude.",
     group: "GESTAO",
     allowDelegatedManagerGrant: false,
   },
   {
     key: "criarAcessosConferente",
     dbKey: "criar_acessos_conferente",
-    label: "Autorizado a Criar Acessos de Conferentes",
-    shortLabel: "Criar Conferentes",
+    label: "Gestão de Usuários & Papéis (ADM)",
+    shortLabel: "Gestão Usuários",
     description:
-      "Delegação exclusiva do ADM Master: permite cadastrar, editar e inativar apenas contas CONFERENTE.",
+      "Acesso exclusivo do papel ADM: criar contas, alterar papéis e ativar/inativar acessos.",
     group: "DELEGACAO",
     allowDelegatedManagerGrant: false,
   },
@@ -128,21 +120,49 @@ export const EMPTY_PERMISSIONS: PermissoesUsuario = {
   criarAcessosConferente: false,
 };
 
-export function getDefaultPermissionsForPerfil(
-  perfil: PerfilUsuario
-): PermissoesUsuario {
-  if (perfil === "ADMIN") {
+export function perfilToRole(perfil?: PerfilUsuario | string | null): RoleUsuario {
+  const norm = String(perfil ?? "").trim().toUpperCase();
+  if (norm === "ADMIN" || norm === "ADM") return "ADM";
+  if (norm === "AUTORIZADO_GESTAO" || norm === "ESCRITORIO") return "ESCRITORIO";
+  return "CONFERENTE";
+}
+
+export function roleToPerfil(role?: RoleUsuario | string | null): PerfilUsuario {
+  const norm = String(role ?? "").trim().toUpperCase();
+  if (norm === "ADM" || norm === "ADMIN") return "ADMIN";
+  if (norm === "ESCRITORIO" || norm === "AUTORIZADO_GESTAO") {
+    return "AUTORIZADO_GESTAO";
+  }
+  return "CONFERENTE";
+}
+
+/**
+ * Resolve o papel RBAC exclusivamente a partir do banco/sessão autenticada,
+ * sem depender de e-mail em variáveis NEXT_PUBLIC_ ou no bundle do cliente.
+ */
+export function getUserRole(
+  user?: Pick<Usuario, "ativo" | "excluido" | "role" | "perfil"> | null
+): RoleUsuario | null {
+  if (!user || !user.ativo || user.excluido) return null;
+  if (user.role === "ADM" || user.role === "ESCRITORIO" || user.role === "CONFERENTE") {
+    return user.role;
+  }
+  return perfilToRole(user.perfil);
+}
+
+export function getDefaultPermissionsForRole(role: RoleUsuario): PermissoesUsuario {
+  if (role === "ADM") {
     return { ...FULL_MASTER_PERMISSIONS };
   }
-  if (perfil === "AUTORIZADO_GESTAO") {
+  if (role === "ESCRITORIO") {
     return {
-      conferenciaEntrada: false,
+      conferenciaEntrada: true,
       conferenciaSaida: false,
       monitoramentoAoVivo: true,
       recebimentoPrazos: true,
       estoqueAutorizarEnvio: true,
       enviadosExportar: true,
-      auditoriaVer: false,
+      auditoriaVer: true,
       criarAcessosConferente: false,
     };
   }
@@ -158,78 +178,71 @@ export function getDefaultPermissionsForPerfil(
   };
 }
 
-export function isMasterAdminEmail(email?: string | null): boolean {
-  if (!email) return false;
-  return email.trim().toLowerCase() === getMasterAdminEmail();
+export function getDefaultPermissionsForPerfil(
+  perfil: PerfilUsuario
+): PermissoesUsuario {
+  return getDefaultPermissionsForRole(perfilToRole(perfil));
 }
 
-export function isMasterAdminUser(
-  user?: Pick<Usuario, "email" | "ativo" | "isMasterAdmin"> | null
+export function isAdmUser(
+  user?: Pick<Usuario, "ativo" | "excluido" | "role" | "perfil"> | null
 ): boolean {
-  if (!user || !user.ativo) return false;
-  return Boolean(user.isMasterAdmin) || isMasterAdminEmail(user.email);
+  return getUserRole(user) === "ADM";
+}
+
+export function isEscritorioOrAdm(
+  user?: Pick<Usuario, "ativo" | "excluido" | "role" | "perfil"> | null
+): boolean {
+  const role = getUserRole(user);
+  return role === "ADM" || role === "ESCRITORIO";
 }
 
 export function hasPermission(
-  user: Pick<Usuario, "email" | "ativo" | "isMasterAdmin" | "permissoes"> | null | undefined,
+  user:
+    | Pick<Usuario, "ativo" | "excluido" | "role" | "perfil" | "permissoes">
+    | null
+    | undefined,
   perm: PermissaoKey
 ): boolean {
-  if (!user || !user.ativo) return false;
-  if (isMasterAdminUser(user)) return true;
+  const role = getUserRole(user);
+  if (!role || !user) return false;
+  if (role === "ADM") return true;
+  if (role === "CONFERENTE") {
+    if (perm !== "conferenciaEntrada" && perm !== "conferenciaSaida") {
+      return false;
+    }
+    return Boolean(user.permissoes?.[perm]);
+  }
+  // ESCRITORIO: gestão operacional, auditoria, relatórios e Exceções E6 (nunca Usuários)
+  if (perm === "criarAcessosConferente") return false;
   return Boolean(user.permissoes?.[perm]);
 }
 
 export function hasAnyAdminPermission(
-  user?: Pick<Usuario, "email" | "ativo" | "isMasterAdmin" | "permissoes"> | null
+  user?: Pick<Usuario, "ativo" | "excluido" | "role" | "perfil" | "permissoes"> | null
 ): boolean {
-  if (!user || !user.ativo) return false;
-  if (isMasterAdminUser(user)) return true;
-  return (
-    Boolean(user.permissoes?.monitoramentoAoVivo) ||
-    Boolean(user.permissoes?.recebimentoPrazos) ||
-    Boolean(user.permissoes?.estoqueAutorizarEnvio) ||
-    Boolean(user.permissoes?.enviadosExportar) ||
-    Boolean(user.permissoes?.auditoriaVer) ||
-    Boolean(user.permissoes?.criarAcessosConferente)
-  );
+  return isEscritorioOrAdm(user);
 }
 
 export function hasAnyWarehousePermission(
-  user?: Pick<Usuario, "email" | "ativo" | "isMasterAdmin" | "permissoes"> | null
+  user?: Pick<Usuario, "ativo" | "excluido" | "role" | "perfil" | "permissoes"> | null
 ): boolean {
-  if (!user || !user.ativo) return false;
-  if (isMasterAdminUser(user)) return true;
+  const role = getUserRole(user);
+  if (!role || !user) return false;
+  if (role === "ADM") return true;
   return (
     Boolean(user.permissoes?.conferenciaEntrada) ||
     Boolean(user.permissoes?.conferenciaSaida)
   );
 }
 
-export function canCreateAnyUsers(
-  user?: Pick<Usuario, "email" | "ativo" | "isMasterAdmin" | "permissoes"> | null
-): boolean {
-  return (
-    isMasterAdminUser(user) || hasPermission(user, "criarAcessosConferente")
-  );
-}
-
-export function canManageUserTarget(
-  actor: Pick<Usuario, "id" | "email" | "ativo" | "isMasterAdmin" | "permissoes"> | null | undefined,
-  target: Pick<Usuario, "id" | "email" | "perfil" | "isMasterAdmin">
-): boolean {
-  if (!actor || !actor.ativo) return false;
-  if (isMasterAdminUser(actor)) return true;
-  if (!hasPermission(actor, "criarAcessosConferente")) return false;
-  if (target.isMasterAdmin || isMasterAdminEmail(target.email)) return false;
-  return target.perfil === "CONFERENTE";
-}
-
 export function sanitizePermissionsForActor(
-  actor: Pick<Usuario, "email" | "ativo" | "isMasterAdmin" | "permissoes">,
+  actor: Pick<Usuario, "ativo" | "excluido" | "role" | "perfil">,
   targetPerfil: PerfilUsuario,
   requested?: Partial<PermissoesUsuario> | null
 ): PermissoesUsuario {
-  const base = getDefaultPermissionsForPerfil(targetPerfil);
+  const targetRole = perfilToRole(targetPerfil);
+  const base = getDefaultPermissionsForRole(targetRole);
   const merged: PermissoesUsuario = { ...base };
 
   if (requested) {
@@ -240,25 +253,36 @@ export function sanitizePermissionsForActor(
     }
   }
 
-  // Somente dstransportescap8@yahoo.com (ADM Master) pode conceder permissões administrativas ou de criação de acessos
-  if (!isMasterAdminUser(actor)) {
+  if (!isAdmUser(actor)) {
+    return { ...EMPTY_PERMISSIONS };
+  }
+
+  if (targetRole === "ADM") {
+    return { ...FULL_MASTER_PERMISSIONS };
+  }
+
+  if (targetRole === "ESCRITORIO") {
     return {
-      ...EMPTY_PERMISSIONS,
-      conferenciaEntrada: merged.conferenciaEntrada,
-      conferenciaSaida: merged.conferenciaSaida,
+      ...merged,
+      criarAcessosConferente: false,
     };
   }
 
-  return merged;
+  return {
+    ...EMPTY_PERMISSIONS,
+    conferenciaEntrada: merged.conferenciaEntrada,
+    conferenciaSaida: merged.conferenciaSaida,
+  };
 }
 
 export function mapDbPermissionsToClient(
   raw: unknown,
   perfil: PerfilUsuario,
-  isMaster: boolean
+  roleOverride?: RoleUsuario
 ): PermissoesUsuario {
-  if (isMaster) return { ...FULL_MASTER_PERMISSIONS };
-  const defaults = getDefaultPermissionsForPerfil(perfil);
+  const role = roleOverride ?? perfilToRole(perfil);
+  if (role === "ADM") return { ...FULL_MASTER_PERMISSIONS };
+  const defaults = getDefaultPermissionsForRole(role);
   if (!raw || typeof raw !== "object") {
     return defaults;
   }
@@ -271,7 +295,17 @@ export function mapDbPermissionsToClient(
       result[def.key] = Boolean(rec[def.key]);
     }
   }
-  return result;
+  if (role === "CONFERENTE") {
+    return {
+      ...EMPTY_PERMISSIONS,
+      conferenciaEntrada: result.conferenciaEntrada,
+      conferenciaSaida: result.conferenciaSaida,
+    };
+  }
+  return {
+    ...result,
+    criarAcessosConferente: false,
+  };
 }
 
 export function mapClientPermissionsToDb(
@@ -285,17 +319,21 @@ export function mapClientPermissionsToDb(
 }
 
 export function getDefaultLandingRoute(
-  user?: Pick<Usuario, "email" | "ativo" | "isMasterAdmin" | "permissoes"> | null
+  user?:
+    | Pick<Usuario, "ativo" | "excluido" | "role" | "perfil" | "permissoes">
+    | null
 ): string {
-  if (!user || !user.ativo) return "/login";
-  if (isMasterAdminUser(user) || hasPermission(user, "monitoramentoAoVivo")) {
-    return "/admin/monitoramento";
+  const role = getUserRole(user);
+  if (!role || !user) return "/login";
+  if (role === "ADM") return "/admin/monitoramento";
+  if (role === "ESCRITORIO") {
+    if (hasPermission(user, "monitoramentoAoVivo")) return "/admin/monitoramento";
+    if (hasPermission(user, "recebimentoPrazos")) return "/admin/recebimento";
+    if (hasPermission(user, "estoqueAutorizarEnvio")) return "/admin/estoque";
+    if (hasPermission(user, "enviadosExportar")) return "/admin/enviados";
+    if (hasPermission(user, "auditoriaVer")) return "/admin/auditoria";
+    return "/admin/excecoes-e6";
   }
-  if (hasPermission(user, "recebimentoPrazos")) return "/admin/recebimento";
-  if (hasPermission(user, "estoqueAutorizarEnvio")) return "/admin/estoque";
-  if (hasPermission(user, "enviadosExportar")) return "/admin/enviados";
-  if (hasPermission(user, "criarAcessosConferente")) return "/admin/usuarios";
-  if (hasPermission(user, "auditoriaVer")) return "/admin/auditoria";
   if (hasAnyWarehousePermission(user)) return "/conferente";
   return "/login";
 }

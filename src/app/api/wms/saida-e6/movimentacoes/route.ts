@@ -1,7 +1,28 @@
 import { NextResponse } from "next/server";
+import { z } from "zod";
 import { matchesPostelSearch } from "@/lib/postel";
+import { isEscritorioOrAdm } from "@/lib/security/permissions";
 import { ensureSupabaseApiContext } from "@/lib/supabase/api-helpers";
 import type { MovimentacaoSaidaE6Rich } from "@/types/wms";
+
+const movimentacoesQuerySchema = z.object({
+  period: z.enum(["today", "7d", "custom", "all"]).default("all"),
+  startDate: z
+    .string()
+    .regex(/^\d{4}-\d{2}-\d{2}$/, "Data inicial inválida.")
+    .optional()
+    .or(z.literal("")),
+  endDate: z
+    .string()
+    .regex(/^\d{4}-\d{2}-\d{2}$/, "Data final inválida.")
+    .optional()
+    .or(z.literal("")),
+  status: z.enum(["ALL", "OK", "ESTORNO"]).default("ALL"),
+  motoristaId: z.string().uuid("Motorista inválido.").optional().or(z.literal("")),
+  conferenteId: z.string().uuid("Conferente inválido.").optional().or(z.literal("")),
+  cidadeUf: z.string().trim().max(120).optional().or(z.literal("")),
+  q: z.string().trim().max(140).optional().or(z.literal("")),
+});
 
 function startOfDayIsoBRT(dateStr: string): string {
   return `${dateStr}T00:00:00-03:00`;
@@ -35,16 +56,45 @@ export async function GET(request: Request) {
   });
   if (!guard.ok) return guard.response;
 
-  const { ctx } = guard;
+  const { ctx, admin } = guard;
+  if (!isEscritorioOrAdm(ctx.currentUser)) {
+    return NextResponse.json(
+      { ok: false, message: "Acesso restrito a ADM ou Escritório." },
+      { status: 403 }
+    );
+  }
+
   const url = new URL(request.url);
-  const period = url.searchParams.get("period") || "all";
-  const startDate = url.searchParams.get("startDate") || "";
-  const endDate = url.searchParams.get("endDate") || "";
-  const statusFilter = url.searchParams.get("status") || "ALL"; // ALL | OK | ESTORNO
-  const motoristaId = url.searchParams.get("motoristaId") || "";
-  const conferenteId = url.searchParams.get("conferenteId") || "";
-  const cidadeUf = url.searchParams.get("cidadeUf") || "";
-  const searchQ = url.searchParams.get("q") || "";
+  const parsedQuery = movimentacoesQuerySchema.safeParse({
+    period: url.searchParams.get("period") || "all",
+    startDate: url.searchParams.get("startDate") || "",
+    endDate: url.searchParams.get("endDate") || "",
+    status: url.searchParams.get("status") || "ALL",
+    motoristaId: url.searchParams.get("motoristaId") || "",
+    conferenteId: url.searchParams.get("conferenteId") || "",
+    cidadeUf: url.searchParams.get("cidadeUf") || "",
+    q: url.searchParams.get("q") || "",
+  });
+  if (!parsedQuery.success) {
+    return NextResponse.json(
+      {
+        ok: false,
+        message: parsedQuery.error.issues[0]?.message || "Filtros inválidos.",
+      },
+      { status: 400 }
+    );
+  }
+
+  const {
+    period,
+    startDate = "",
+    endDate = "",
+    status: statusFilter,
+    motoristaId = "",
+    conferenteId = "",
+    cidadeUf = "",
+    q: searchQ = "",
+  } = parsedQuery.data;
 
   let movQuery = ctx.supabase
     .from("movimentacoes_saida")
@@ -82,8 +132,8 @@ export async function GET(request: Request) {
   const [movRes, rotasRes, motRes, usersRes] = await Promise.all([
     movQuery,
     ctx.supabase.from("rotas").select("id, codigo, nome, cidade_uf, placa_veiculo"),
-    ctx.supabase.from("motoristas").select("id, nome, placa_veiculo"),
-    ctx.supabase.from("usuarios").select("id, nome, codigo_pessoal"),
+    admin.from("motoristas").select("id, nome, placa_veiculo"),
+    admin.from("usuarios").select("id, nome, codigo_pessoal"),
   ]);
 
   if (movRes.error) {

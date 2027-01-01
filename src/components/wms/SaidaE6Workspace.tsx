@@ -44,7 +44,8 @@ import {
 import {
   hasAnyAdminPermission,
   hasPermission,
-  isMasterAdminUser,
+  isAdmUser,
+  isEscritorioOrAdm,
 } from "@/lib/security/permissions";
 import { createWmsBrowserClient } from "@/lib/supabase/client";
 import type {
@@ -193,13 +194,13 @@ export function SaidaE6Workspace({
   const [excResolutionNote, setExcResolutionNote] = useState("");
 
   const canCreateRoute = Boolean(
-    isMasterAdminUser(currentUser) ||
-      currentUser?.perfil === "ADMIN" ||
+    isAdmUser(currentUser) ||
+      isEscritorioOrAdm(currentUser) ||
       hasPermission(currentUser, "estoqueAutorizarEnvio")
   );
   const isAdmOperator = Boolean(
-    isMasterAdminUser(currentUser) ||
-      currentUser?.perfil === "ADMIN" ||
+    isAdmUser(currentUser) ||
+      isEscritorioOrAdm(currentUser) ||
       hasAnyAdminPermission(currentUser)
   );
 

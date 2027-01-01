@@ -1,4 +1,5 @@
 import { NextResponse } from "next/server";
+import { z } from "zod";
 import {
   buildPendingXmlFallback,
   getNfeServerIntegrationStatus,
@@ -14,6 +15,12 @@ import {
 } from "@/lib/supabase/api-helpers";
 import { resolveTreeLinksForNfKeyInSupabase } from "@/lib/supabase/tree-persistence";
 import type { NFeParsedData, ParsedNFeItemInput } from "@/types/wms";
+
+const consultarNfeBodySchema = z.object({
+  chaveAcesso: nfeChaveSchema,
+  simulateFailure: z.boolean().optional(),
+  allowMockPreset: z.boolean().optional(),
+});
 
 async function persistEtapa1NfInSupabase(params: {
   admin: ReturnType<typeof import("@/lib/supabase/server").createWmsAdminClient>;
@@ -199,13 +206,9 @@ export async function POST(request: Request) {
     );
   }
 
-  let body: {
-    chaveAcesso?: string;
-    simulateFailure?: boolean;
-    allowMockPreset?: boolean;
-  } = {};
+  let rawBody: unknown;
   try {
-    body = (await request.json()) as typeof body;
+    rawBody = await request.json();
   } catch {
     return NextResponse.json(
       { ok: false, error: "JSON inválido." },
@@ -213,16 +216,18 @@ export async function POST(request: Request) {
     );
   }
 
-  const validated = nfeChaveSchema.safeParse(body.chaveAcesso ?? "");
-  if (!validated.success) {
+  const parsedBody = consultarNfeBodySchema.safeParse(rawBody);
+  if (!parsedBody.success) {
     return NextResponse.json(
-      { ok: false, error: validated.error.issues[0]?.message || "Chave inválida." },
+      {
+        ok: false,
+        error: parsedBody.error.issues[0]?.message || "Chave inválida.",
+      },
       { status: 400 }
     );
   }
-
-  // Validação obrigatória Módulo 11 antes de qualquer consulta no banco ou externa
-  const check = validarChaveNFe(validated.data);
+  const body = parsedBody.data;
+  const check = validarChaveNFe(body.chaveAcesso);
   if (!check.valid) {
     return NextResponse.json({ ok: false, error: check.error }, { status: 400 });
   }

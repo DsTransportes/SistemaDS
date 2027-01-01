@@ -23,6 +23,7 @@ import {
 } from "@/lib/export";
 import { formatDateBR, formatDateTimeBR, formatPlate } from "@/lib/nfe-parser";
 import { matchesPostelSearch } from "@/lib/postel";
+import { maskCnpj } from "@/lib/security/masking";
 
 const EXPORT_STEPS = [
   "Consolidando histórico de entrada e saída...",
@@ -281,7 +282,9 @@ export default function RegistroEnviadosPage() {
                     <p className="mt-0.5 font-semibold text-[#0B1C26]">
                       {r.emitenteNomeFantasia || r.emitenteRazaoSocial}
                     </p>
-                    <p className="font-mono text-[#64748B]">{r.emitenteCnpj}</p>
+                    <p className="font-mono text-[#64748B]">
+                      {maskCnpj(r.emitenteCnpj)}
+                    </p>
                     <p className="font-mono text-[10px] text-[#64748B] truncate">
                       {r.chaveAcesso}
                     </p>

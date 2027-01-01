@@ -100,6 +100,8 @@ export const permissoesUsuarioSchema = z
   })
   .optional();
 
+export const roleUsuarioSchema = z.enum(["ADM", "ESCRITORIO", "CONFERENTE"]);
+
 export const createUserSchema = z.object({
   nome: z
     .string()
@@ -109,10 +111,14 @@ export const createUserSchema = z.object({
     .string()
     .transform((v) => sanitizeBarcodeOrKeyPostel(v).toLowerCase())
     .pipe(z.string().email("E-mail inválido.")),
-  perfil: z.enum(["ADMIN", "AUTORIZADO_GESTAO", "CONFERENTE"]),
+  role: roleUsuarioSchema.optional(),
+  perfil: z.enum(["ADMIN", "AUTORIZADO_GESTAO", "CONFERENTE"]).optional(),
   senhaInicial: z.string().min(6, "Senha inicial deve ter ao menos 6 caracteres."),
   permissoes: permissoesUsuarioSchema,
-});
+}).refine(
+  (v) => Boolean(v.role || v.perfil),
+  "Informe o papel (ADM, ESCRITORIO ou CONFERENTE)."
+);
 
 export const empresaConfigSchema = z.object({
   nomeEmpresa: z

@@ -1,3 +1,9 @@
+if (typeof window !== "undefined") {
+  throw new Error(
+    "server.ts é exclusivo de código server-side (Route Handlers / Server Actions)."
+  );
+}
+
 import { createServerClient, type CookieOptions } from "@supabase/ssr";
 import { createClient } from "@supabase/supabase-js";
 import { cookies } from "next/headers";

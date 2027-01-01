@@ -1,12 +1,33 @@
 import { NextResponse } from "next/server";
 import { z } from "zod";
 import { sanitizeBarcodeOrKeyPostel, matchesPostelSearch } from "@/lib/postel";
-import { isMasterAdminUser } from "@/lib/security/permissions";
+import { isEscritorioOrAdm } from "@/lib/security/permissions";
 import {
   ensureSupabaseApiContext,
   writeServerAuditLog,
 } from "@/lib/supabase/api-helpers";
 import type { ExcecaoSaidaE6Rich } from "@/types/wms";
+
+const excecoesQuerySchema = z.object({
+  period: z.enum(["today", "7d", "custom", "all"]).default("all"),
+  startDate: z
+    .string()
+    .regex(/^\d{4}-\d{2}-\d{2}$/, "Data inicial inválida.")
+    .optional()
+    .or(z.literal("")),
+  endDate: z
+    .string()
+    .regex(/^\d{4}-\d{2}-\d{2}$/, "Data final inválida.")
+    .optional()
+    .or(z.literal("")),
+  status: z
+    .enum(["ALL", "PENDENTE", "EM_ANALISE", "REGULARIZADO", "RESOLVIDO", "RESOLVIDA", "DESCARTADO"])
+    .default("ALL"),
+  motoristaId: z.string().uuid("Motorista inválido.").optional().or(z.literal("")),
+  conferenteId: z.string().uuid("Conferente inválido.").optional().or(z.literal("")),
+  cidadeUf: z.string().trim().max(120).optional().or(z.literal("")),
+  q: z.string().trim().max(140).optional().or(z.literal("")),
+});
 
 const patchExcecaoSchema = z.discriminatedUnion("action", [
   z.object({
@@ -75,16 +96,45 @@ export async function GET(request: Request) {
   });
   if (!guard.ok) return guard.response;
 
-  const { ctx } = guard;
+  const { ctx, admin } = guard;
+  if (!isEscritorioOrAdm(ctx.currentUser)) {
+    return NextResponse.json(
+      { ok: false, message: "Acesso restrito a ADM ou Escritório." },
+      { status: 403 }
+    );
+  }
+
   const url = new URL(request.url);
-  const period = url.searchParams.get("period") || "all"; // today | 7d | custom | all
-  const startDate = url.searchParams.get("startDate") || "";
-  const endDate = url.searchParams.get("endDate") || "";
-  const statusFilter = url.searchParams.get("status") || "ALL";
-  const motoristaId = url.searchParams.get("motoristaId") || "";
-  const conferenteId = url.searchParams.get("conferenteId") || "";
-  const cidadeUf = url.searchParams.get("cidadeUf") || "";
-  const searchQ = url.searchParams.get("q") || "";
+  const parsedQuery = excecoesQuerySchema.safeParse({
+    period: url.searchParams.get("period") || "all",
+    startDate: url.searchParams.get("startDate") || "",
+    endDate: url.searchParams.get("endDate") || "",
+    status: url.searchParams.get("status") || "ALL",
+    motoristaId: url.searchParams.get("motoristaId") || "",
+    conferenteId: url.searchParams.get("conferenteId") || "",
+    cidadeUf: url.searchParams.get("cidadeUf") || "",
+    q: url.searchParams.get("q") || "",
+  });
+  if (!parsedQuery.success) {
+    return NextResponse.json(
+      {
+        ok: false,
+        message: parsedQuery.error.issues[0]?.message || "Filtros inválidos.",
+      },
+      { status: 400 }
+    );
+  }
+
+  const {
+    period,
+    startDate = "",
+    endDate = "",
+    status: statusFilter,
+    motoristaId = "",
+    conferenteId = "",
+    cidadeUf = "",
+    q: searchQ = "",
+  } = parsedQuery.data;
 
   let excQuery = ctx.supabase
     .from("log_excecoes_saida")
@@ -131,8 +181,8 @@ export async function GET(request: Request) {
         .select("id", { count: "exact", head: true })
         .eq("status", "PENDENTE"),
       ctx.supabase.from("rotas").select("id, codigo, nome, cidade_uf"),
-      ctx.supabase.from("motoristas").select("id, nome, placa_veiculo"),
-      ctx.supabase.from("usuarios").select("id, nome, codigo_pessoal, perfil"),
+      admin.from("motoristas").select("id, nome, placa_veiculo"),
+      admin.from("usuarios").select("id, nome, codigo_pessoal"),
       ctx.supabase
         .from("notas_fiscais")
         .select(
@@ -279,16 +329,12 @@ export async function PATCH(request: Request) {
   });
   if (!guard.ok) return guard.response;
 
-  const { ctx, admin } = guard;
-  const isStrictAdmin =
-    isMasterAdminUser(ctx.currentUser) ||
-    ctx.currentUser.perfil === "ADMIN" ||
-    ctx.currentUser.perfil === "AUTORIZADO_GESTAO";
-  if (!isStrictAdmin) {
+  const { ctx, admin, ip } = guard;
+  if (!isEscritorioOrAdm(ctx.currentUser)) {
     return NextResponse.json(
       {
         ok: false,
-        message: "Somente perfil administrativo pode tratar exceções E6.",
+        message: "Somente ADM ou Escritório pode tratar exceções E6.",
       },
       { status: 403 }
     );
@@ -324,6 +370,14 @@ export async function PATCH(request: Request) {
           { status: 400 }
         );
       }
+      await writeServerAuditLog(admin, ctx.currentUser, {
+        categoria: "OPERACAO",
+        acao: "EXCECAO_E6_REGULARIZADA",
+        tabelaAfetada: "log_excecoes_saida",
+        registroId: data.excecaoId,
+        detalhes: `Exceção E6 regularizada via vínculo com NF${data.chaveNfe ? ` (${data.chaveNfe})` : ""}.`,
+        ipOrigem: ip,
+      });
       return NextResponse.json({ ok: true, result: rpcData });
     }
 
@@ -344,6 +398,14 @@ export async function PATCH(request: Request) {
           { status: 400 }
         );
       }
+      await writeServerAuditLog(admin, ctx.currentUser, {
+        categoria: "OPERACAO",
+        acao: "EXCECAO_E6_REGULARIZADA",
+        tabelaAfetada: "log_excecoes_saida",
+        registroId: data.excecaoId,
+        detalhes: `Exceção E6 regularizada por ajuste manual: ${data.observacao}`,
+        ipOrigem: ip,
+      });
       return NextResponse.json({ ok: true, result: rpcData });
     }
 

@@ -1,3 +1,9 @@
+if (typeof window !== "undefined") {
+  throw new Error(
+    "tree-persistence.ts é exclusivo de código server-side (Route Handlers / Server Actions)."
+  );
+}
+
 import { writeServerAuditLog } from "@/lib/supabase/api-helpers";
 import type {
   CteParsedData,

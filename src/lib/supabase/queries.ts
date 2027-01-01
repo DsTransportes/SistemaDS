@@ -1,10 +1,18 @@
+if (typeof window !== "undefined") {
+  throw new Error(
+    "queries.ts é exclusivo de código server-side (Route Handlers / Server Actions)."
+  );
+}
+
+import { maskCnpj, maskDocument } from "@/lib/security/masking";
 import {
-  canCreateAnyUsers,
-  hasAnyAdminPermission,
+  getUserRole,
   hasPermission,
-  isMasterAdminUser,
+  isAdmUser,
+  isEscritorioOrAdm,
 } from "@/lib/security/permissions";
 import {
+  mapAuditLogRow,
   mapAuditoriaRow,
   mapBipagemRow,
   mapConferenciaCargaItemRow,
@@ -19,7 +27,10 @@ import {
   mapUsuarioRow,
   mapVolumeRow,
 } from "@/lib/supabase/mappers";
-import { createWmsServerClient } from "@/lib/supabase/server";
+import {
+  createWmsAdminClient,
+  createWmsServerClient,
+} from "@/lib/supabase/server";
 import type { NotaFiscal, Usuario, WmsStoreState } from "@/types/wms";
 
 export async function fetchScopedSupabaseContext() {
@@ -58,13 +69,14 @@ export async function fetchScopedSupabaseContext() {
     };
   }
 
-  const canListUsers =
-    isMasterAdminUser(currentUser) ||
-    canCreateAnyUsers(currentUser) ||
-    hasAnyAdminPermission(currentUser);
-  const canViewSent = hasPermission(currentUser, "enviadosExportar");
-  const canViewAudit = hasPermission(currentUser, "auditoriaVer");
-  const canViewAdminE6 = hasAnyAdminPermission(currentUser);
+  const role = getUserRole(currentUser);
+  const isAdm = isAdmUser(currentUser);
+  const isOfficeOrAdm = isEscritorioOrAdm(currentUser);
+  const canManageUsers = isAdm;
+  const canViewSent = isOfficeOrAdm && hasPermission(currentUser, "enviadosExportar");
+  const canViewAudit = isOfficeOrAdm && hasPermission(currentUser, "auditoriaVer");
+  const canViewAdminE6 = isOfficeOrAdm;
+  const adminClient = isOfficeOrAdm ? createWmsAdminClient() : null;
 
   const [
     empresaRes,
@@ -81,15 +93,25 @@ export async function fetchScopedSupabaseContext() {
     docVincRes,
     envRes,
     audRes,
+    auditLogsRes,
     e6PendingRes,
   ] = await Promise.all([
     supabase.from("empresa_config").select("*").limit(1).maybeSingle(),
-    canListUsers
-      ? supabase
+    canManageUsers && adminClient
+      ? adminClient
           .from("usuarios")
           .select("*")
+          .eq("excluido", false)
           .order("criado_em", { ascending: false })
-      : Promise.resolve({ data: [usuarioRow] }),
+      : isOfficeOrAdm && adminClient
+        ? adminClient
+            .from("usuarios")
+            .select(
+              "id, nome, codigo_pessoal, perfil, role, ativo, excluido, criado_em, created_at, atualizado_em"
+            )
+            .eq("excluido", false)
+            .order("criado_em", { ascending: false })
+        : Promise.resolve({ data: [usuarioRow] }),
     supabase
       .from("sessoes_conferencia")
       .select("*")
@@ -158,6 +180,13 @@ export async function fetchScopedSupabaseContext() {
           .order("criado_em", { ascending: false })
           .limit(300)
       : Promise.resolve({ data: [] }),
+    canViewAudit
+      ? supabase
+          .from("audit_logs")
+          .select("*")
+          .order("created_at", { ascending: false })
+          .limit(300)
+      : Promise.resolve({ data: [] }),
     canViewAdminE6
       ? supabase
           .from("log_excecoes_saida")
@@ -166,10 +195,25 @@ export async function fetchScopedSupabaseContext() {
       : Promise.resolve({ count: 0 }),
   ]);
 
-  const usuarios = (usuariosRes.data ?? []).map((r) =>
-    mapUsuarioRow(r as Record<string, unknown>)
-  );
-  const usersById = new Map<string, Usuario>(usuarios.map((u) => [u.id, u]));
+  const rawUsuarios = (usuariosRes.data ?? []).map((r) => {
+    const mapped = mapUsuarioRow(r as Record<string, unknown>);
+    if (!canManageUsers && mapped.id !== currentUser.id) {
+      return {
+        ...mapped,
+        email: "",
+        inativadoEm: null,
+        inativadoPor: null,
+        ultimoLoginEm: null,
+      };
+    }
+    return mapped;
+  });
+  const usersById = new Map<string, Usuario>(rawUsuarios.map((u) => [u.id, u]));
+  const usuarios = canManageUsers
+    ? rawUsuarios
+    : isOfficeOrAdm
+      ? rawUsuarios
+      : [currentUser];
 
   const auxRows = (auxRes.data ?? []) as Record<string, unknown>[];
   const sessoes = (sessoesRes.data ?? []).map((r) =>
@@ -177,16 +221,38 @@ export async function fetchScopedSupabaseContext() {
   );
   const sessoesById = new Map(sessoes.map((s) => [s.id, s]));
 
-  const notasFiscais = (nfsRes.data ?? []).map((r) =>
+  const rawNotasFiscais = (nfsRes.data ?? []).map((r) =>
     mapNotaFiscalRow(r as Record<string, unknown>, sessoesById, usersById)
   );
+  const notasFiscais =
+    role === "CONFERENTE"
+      ? rawNotasFiscais.map((nf) => ({
+          ...nf,
+          emitenteCnpj: nf.emitenteCnpj ? maskCnpj(nf.emitenteCnpj) : "",
+          destinatarioDocumento: nf.destinatarioDocumento
+            ? maskDocument(nf.destinatarioDocumento)
+            : "",
+          transportadoraCnpj: nf.transportadoraCnpj
+            ? maskCnpj(nf.transportadoraCnpj)
+            : "",
+        }))
+      : rawNotasFiscais;
   const nfsById = new Map<string, NotaFiscal>(
     notasFiscais.map((n) => [n.id, n])
   );
 
-  const empresaConfig = mapEmpresaConfigRow(
+  const rawEmpresaConfig = mapEmpresaConfigRow(
     (empresaRes.data ?? null) as Record<string, unknown> | null
   );
+  const empresaConfig =
+    role === "CONFERENTE"
+      ? {
+          ...rawEmpresaConfig,
+          cnpj: rawEmpresaConfig.cnpj ? maskCnpj(rawEmpresaConfig.cnpj) : "",
+          telefone: "",
+          email: "",
+        }
+      : rawEmpresaConfig;
   const nfItens = (nfItensRes.data ?? []).map((r) =>
     mapNfItemRow(r as Record<string, unknown>)
   );
@@ -214,6 +280,9 @@ export async function fetchScopedSupabaseContext() {
   const auditoriaLogs = (audRes.data ?? []).map((r) =>
     mapAuditoriaRow(r as Record<string, unknown>)
   );
+  const auditLogs = (auditLogsRes.data ?? []).map((r) =>
+    mapAuditLogRow(r as Record<string, unknown>)
+  );
 
   const state: WmsStoreState = {
     version: 1,
@@ -230,6 +299,7 @@ export async function fetchScopedSupabaseContext() {
     documentosVinculados,
     registrosEnviados,
     auditoriaLogs,
+    auditLogs,
     pendingE6ExceptionsCount: Number(e6PendingRes.count ?? 0),
   };
 

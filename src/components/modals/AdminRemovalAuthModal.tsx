@@ -4,7 +4,7 @@ import React, { useState } from "react";
 import { Lock, ShieldAlert, Trash2, X } from "lucide-react";
 import { ShakeFeedback, TactileButton } from "@/components/ux/TactileButton";
 import { formatDateTimeBR } from "@/lib/nfe-parser";
-import { isMasterAdminUser } from "@/lib/security/permissions";
+import { isAdmUser } from "@/lib/security/permissions";
 import type { ConferenciaCargaItem, Usuario } from "@/types/wms";
 
 interface AdminRemovalAuthModalProps {
@@ -38,7 +38,7 @@ export function AdminRemovalAuthModal({
     currentUser &&
       currentUser.ativo &&
       !currentUser.excluido &&
-      (currentUser.perfil === "ADMIN" || isMasterAdminUser(currentUser))
+      isAdmUser(currentUser)
   );
 
   const handleSubmit = async (e: React.FormEvent) => {

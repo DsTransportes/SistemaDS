@@ -1,7 +1,7 @@
 "use client";
 
-import React, { useEffect, useState } from "react";
-import { useRouter } from "next/navigation";
+import React, { Suspense, useEffect, useState } from "react";
+import { useRouter, useSearchParams } from "next/navigation";
 import {
   AlertCircle,
   KeyRound,
@@ -23,9 +23,9 @@ import { ShakeFeedback, TactileButton } from "@/components/ux/TactileButton";
 import { DEMO_DEFAULT_PASSWORD_HINT } from "@/lib/mock/seed-data";
 import {
   getDefaultLandingRoute,
-  hasAnyAdminPermission,
-  isMasterAdminUser,
-  MASTER_ADMIN_EMAIL,
+  getUserRole,
+  isAdmUser,
+  isEscritorioOrAdm,
 } from "@/lib/security/permissions";
 
 const LOGIN_STEPS = [
@@ -33,6 +33,20 @@ const LOGIN_STEPS = [
   "Validando status ativo e perfil de acesso...",
   "Carregando painel e alertas de prazo...",
 ];
+
+function LoginBlockedAlert() {
+  const searchParams = useSearchParams();
+  if (searchParams.get("blocked") !== "1") return null;
+  return (
+    <div className="mb-4 flex items-start gap-2.5 rounded-xl border border-[#EF4444]/40 bg-[#FEE2E2] p-3.5 text-xs font-semibold text-[#991B1B]">
+      <AlertCircle className="h-4 w-4 text-[#EF4444] shrink-0 mt-0.5" />
+      <span>
+        Acesso bloqueado: esta conta está inativa (ativo = false) ou sem vínculo
+        ativo no DS Transportes WMS.
+      </span>
+    </div>
+  );
+}
 
 export default function LoginPage() {
   const router = useRouter();
@@ -50,7 +64,7 @@ export default function LoginPage() {
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [bootNome, setBootNome] = useState("");
-  const [bootEmail, setBootEmail] = useState(MASTER_ADMIN_EMAIL);
+  const [bootEmail, setBootEmail] = useState("");
   const [bootPass, setBootPass] = useState("");
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [errorKey, setErrorKey] = useState(0);
@@ -179,6 +193,12 @@ export default function LoginPage() {
               <Lock className="h-5 w-5 text-[#0095EB]" />
             </div>
 
+            {!errorMsg && (
+              <Suspense fallback={null}>
+                <LoginBlockedAlert />
+              </Suspense>
+            )}
+
             {errorMsg && (
               <ShakeFeedback shakeKey={errorKey} className="mb-4">
                 <div className="flex items-start gap-2.5 rounded-xl border border-[#EF4444]/40 bg-[#FEE2E2] p-3.5 text-xs font-semibold text-[#991B1B]">
@@ -208,12 +228,10 @@ export default function LoginPage() {
                     Configuração Inicial (Banco Vazio)
                   </p>
                   <p className="text-xs text-[#64748B]">
-                    Cadastre o Administrador Master exclusivo da DS Transportes (
-                    <strong className="text-[#0B1C26]">
-                      {MASTER_ADMIN_EMAIL}
-                    </strong>
-                    ). Somente este e-mail cria novos acessos e define
-                    permissões.
+                    Cadastre o usuário{" "}
+                    <strong className="text-[#0B1C26]">ADM</strong> inicial da
+                    DS Transportes. Somente contas com papel ADM criam novos
+                    acessos e definem permissões operacionais.
                   </p>
                 </div>
 
@@ -233,14 +251,14 @@ export default function LoginPage() {
 
                 <div>
                   <label className="block text-xs font-semibold text-[#0B1C26] mb-1">
-                    E-mail do ADM Master *
+                    E-mail do ADM *
                   </label>
                   <input
                     type="email"
                     required
                     value={bootEmail}
                     onChange={(e) => setBootEmail(e.target.value)}
-                    placeholder={MASTER_ADMIN_EMAIL}
+                    placeholder="adm@dstransportes.com.br"
                     className="h-11 w-full rounded-xl border border-[#E2E8F0] bg-white px-3.5 text-sm text-[#0B1C26] outline-none focus:border-[#0095EB]"
                   />
                 </div>
@@ -378,18 +396,16 @@ export default function LoginPage() {
                       className={`shrink-0 rounded-md px-2 py-0.5 font-mono text-[10px] font-bold ${
                         !u.ativo
                           ? "bg-[#EF4444] text-white"
-                          : isMasterAdminUser(u)
+                          : isAdmUser(u)
                           ? "bg-[#0095EB] text-white"
-                          : hasAnyAdminPermission(u)
+                          : isEscritorioOrAdm(u)
                           ? "bg-[#0095EB]/25 text-[#E6F4FD]"
                           : "bg-[#00B4D8]/20 text-[#00B4D8]"
                       }`}
                     >
                       {!u.ativo
                         ? "INATIVO"
-                        : isMasterAdminUser(u)
-                        ? `ADM MASTER • ${u.codigoPessoal}`
-                        : `${u.perfil} • ${u.codigoPessoal}`}
+                        : `${getUserRole(u)} • ${u.codigoPessoal}`}
                     </span>
                   </TactileButton>
                 ))}

@@ -41,9 +41,11 @@ import {
   getDocumentoFiscalInfo,
 } from "@/lib/nfe-parser";
 import { matchesPostelSearch } from "@/lib/postel";
+import { maskCnpj } from "@/lib/security/masking";
 import {
   hasAnyAdminPermission,
   hasPermission,
+  isEscritorioOrAdm,
 } from "@/lib/security/permissions";
 import type { CorPrazo, NotaFiscal, StatusNF } from "@/types/wms";
 
@@ -98,7 +100,8 @@ export default function EstoqueRastreioPage() {
   );
 
   const canEditDeadlineOrBox = hasPermission(currentUser, "recebimentoPrazos");
-  const canDownloadConsultaPdf = hasAnyAdminPermission(currentUser);
+  const canDownloadConsultaPdf =
+    isEscritorioOrAdm(currentUser) || hasAnyAdminPermission(currentUser);
 
   const activeStockNfs = useMemo(
     () =>
@@ -585,7 +588,7 @@ export default function EstoqueRastreioPage() {
                       <p className="text-xs font-semibold text-[#0B1C26]">
                         Emitente: {nf.emitenteNomeFantasia || nf.emitenteRazaoSocial}{" "}
                         <span className="font-mono text-[#64748B]">
-                          ({nf.emitenteCnpj})
+                          ({maskCnpj(nf.emitenteCnpj)})
                         </span>
                       </p>
                       <p className="text-xs text-[#0B1C26]">

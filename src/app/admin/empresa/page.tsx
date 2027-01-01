@@ -558,6 +558,7 @@ export default function DadosEmpresaPage() {
   return (
     <AppShell
       requiredArea="ADMIN"
+      requiredRole="ADM"
       title="Dados da Empresa"
       subtitle="Configuração institucional centralizada para cabeçalho dos PDFs e identificação oficial"
     >

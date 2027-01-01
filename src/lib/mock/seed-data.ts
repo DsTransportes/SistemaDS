@@ -2,7 +2,6 @@ import { buildValidNfeKey } from "@/lib/nfe-parser";
 import {
   FULL_MASTER_PERMISSIONS,
   getDefaultPermissionsForPerfil,
-  MASTER_ADMIN_EMAIL,
 } from "@/lib/security/permissions";
 import type {
   AuditoriaLog,
@@ -44,8 +43,9 @@ export function createInitialSeedState(now = new Date()): WmsStoreState {
     {
       id: "usr-adm-01",
       nome: "Administrador Master — DS Transportes",
-      email: MASTER_ADMIN_EMAIL,
+      email: "adm@dstransportes.com.br",
       perfil: "ADMIN",
+      role: "ADM",
       isMasterAdmin: true,
       permissoes: { ...FULL_MASTER_PERMISSIONS },
       codigoPessoal: "ADM-0001",
@@ -61,6 +61,7 @@ export function createInitialSeedState(now = new Date()): WmsStoreState {
       nome: "Fernanda Oliveira Lima",
       email: "gestao@dstransportes.com.br",
       perfil: "AUTORIZADO_GESTAO",
+      role: "ESCRITORIO",
       isMasterAdmin: false,
       permissoes: getDefaultPermissionsForPerfil("AUTORIZADO_GESTAO"),
       codigoPessoal: "ADM-0002",
@@ -76,6 +77,7 @@ export function createInitialSeedState(now = new Date()): WmsStoreState {
       nome: "Marcos Antônio Silva",
       email: "marcos.silva@dstransportes.com.br",
       perfil: "CONFERENTE",
+      role: "CONFERENTE",
       isMasterAdmin: false,
       permissoes: getDefaultPermissionsForPerfil("CONFERENTE"),
       codigoPessoal: "CONF-4829",

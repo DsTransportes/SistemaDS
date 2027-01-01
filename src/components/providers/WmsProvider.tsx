@@ -15,9 +15,10 @@ import {
   DEMO_DEFAULT_PASSWORD_HINT,
 } from "@/lib/mock/seed-data";
 import {
-  hasAnyAdminPermission,
   hasPermission,
-  isMasterAdminUser,
+  isAdmUser,
+  isEscritorioOrAdm,
+  perfilToRole,
 } from "@/lib/security/permissions";
 import { createWmsBrowserClient } from "@/lib/supabase/client";
 import { DEFAULT_EMPRESA_CONFIG } from "@/lib/supabase/mappers";
@@ -57,6 +58,7 @@ import type {
   NotaFiscal,
   PerfilUsuario,
   PermissoesUsuario,
+  RoleUsuario,
   ScanResult,
   Usuario,
   WmsStoreState,
@@ -81,6 +83,7 @@ const EMPTY_WMS_STATE: WmsStoreState = {
   documentosVinculados: [],
   registrosEnviados: [],
   auditoriaLogs: [],
+  auditLogs: [],
   pendingE6ExceptionsCount: 0,
   e6Movimentacoes: [],
   e6Exceptions: [],
@@ -191,6 +194,7 @@ interface WmsContextValue {
     nome: string;
     email: string;
     perfil: PerfilUsuario;
+    role?: RoleUsuario;
     senhaInicial: string;
     permissoes?: Partial<PermissoesUsuario>;
   }) => Promise<{ ok: boolean; message?: string; codigoPessoal?: string }>;
@@ -198,6 +202,7 @@ interface WmsContextValue {
     userId: string;
     nome: string;
     perfil: PerfilUsuario;
+    role?: RoleUsuario;
     permissoes?: Partial<PermissoesUsuario>;
   }) => Promise<{ ok: boolean; message?: string }>;
   resetUserPassword: (
@@ -511,7 +516,7 @@ export function WmsProvider({ children }: { children: React.ReactNode }) {
       window.addEventListener("focus", onFocus);
 
       // Polling leve de fallback (20s) enquanto aba estiver visível para badge em tempo real
-      const pollId = hasAnyAdminPermission(supabaseUser)
+      const pollId = isEscritorioOrAdm(supabaseUser)
         ? setInterval(() => {
             if (
               typeof document === "undefined" ||
@@ -554,7 +559,7 @@ export function WmsProvider({ children }: { children: React.ReactNode }) {
 
   const effectiveShowLoginAlertsModal = Boolean(
     currentUser &&
-      (isMasterAdminUser(currentUser) ||
+      (isAdmUser(currentUser) ||
         hasPermission(currentUser, "recebimentoPrazos") ||
         hasPermission(currentUser, "estoqueAutorizarEnvio")) &&
       showLoginAlertsModal
@@ -616,7 +621,7 @@ export function WmsProvider({ children }: { children: React.ReactNode }) {
         if (jsonState.state) setState(jsonState.state);
         setNeedsBootstrap(false);
         if (
-          isMasterAdminUser(jsonState.currentUser) ||
+          isAdmUser(jsonState.currentUser) ||
           hasPermission(jsonState.currentUser, "recebimentoPrazos") ||
           hasPermission(jsonState.currentUser, "estoqueAutorizarEnvio")
         ) {
@@ -633,7 +638,7 @@ export function WmsProvider({ children }: { children: React.ReactNode }) {
       sessionStorage.setItem(SESSION_USER_KEY, res.user.id);
       setCurrentUserId(res.user.id);
       if (
-        isMasterAdminUser(res.user) ||
+        isAdmUser(res.user) ||
         hasPermission(res.user, "recebimentoPrazos") ||
         hasPermission(res.user, "estoqueAutorizarEnvio")
       ) {
@@ -645,9 +650,29 @@ export function WmsProvider({ children }: { children: React.ReactNode }) {
   );
 
   const logout = useCallback(async () => {
+    if (typeof window !== "undefined") {
+      try {
+        for (const k of Object.keys(sessionStorage)) {
+          if (k.startsWith("ds-transportes-wms:")) {
+            sessionStorage.removeItem(k);
+          }
+        }
+      } catch {
+        // ignore storage restrictions
+      }
+    }
+
     if (dataMode === "supabase") {
       try {
-        await fetch("/api/auth/logout", { method: "POST" });
+        await createWmsBrowserClient().auth.signOut();
+      } catch {
+        // ignore client signout error
+      }
+      try {
+        await fetch("/api/auth/logout", {
+          method: "POST",
+          cache: "no-store",
+        });
       } catch {
         // ignore network error
       }
@@ -1117,17 +1142,22 @@ export function WmsProvider({ children }: { children: React.ReactNode }) {
       nome: string;
       email: string;
       perfil: PerfilUsuario;
+      role?: RoleUsuario;
       senhaInicial: string;
       permissoes?: Partial<PermissoesUsuario>;
     }) => {
       if (!currentUser) return { ok: false, message: "Não autenticado." };
 
       if (dataMode === "supabase") {
+        const payload = {
+          ...params,
+          role: params.role ?? perfilToRole(params.perfil),
+        };
         const { data } = await callApiJson<{
           ok: boolean;
           codigoPessoal?: string;
           message?: string;
-        }>("/api/wms/users", params);
+        }>("/api/wms/users", payload);
 
         if (!data.ok) return { ok: false, message: data.message };
         await refreshSupabaseState();
@@ -1147,6 +1177,7 @@ export function WmsProvider({ children }: { children: React.ReactNode }) {
       userId: string;
       nome: string;
       perfil: PerfilUsuario;
+      role?: RoleUsuario;
       permissoes?: Partial<PermissoesUsuario>;
     }) => {
       if (!currentUser) return { ok: false, message: "Não autenticado." };
@@ -1154,7 +1185,11 @@ export function WmsProvider({ children }: { children: React.ReactNode }) {
       if (dataMode === "supabase") {
         const { data } = await callApiJson<{ ok: boolean; message?: string }>(
           "/api/wms/users",
-          { action: "update", ...params },
+          {
+            action: "update",
+            ...params,
+            role: params.role ?? perfilToRole(params.perfil),
+          },
           "PATCH"
         );
         if (!data.ok) return { ok: false, message: data.message };

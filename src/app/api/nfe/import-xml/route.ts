@@ -1,7 +1,31 @@
 import { NextResponse } from "next/server";
+import { z } from "zod";
 import { parseUnifiedFiscalDocument } from "@/lib/nfe/fiscal-document-parser";
 import { checkRateLimit } from "@/lib/security/rate-limit";
-import { hasAnyAdminPermission, hasPermission } from "@/lib/security/permissions";
+import {
+  hasAnyAdminPermission,
+  hasPermission,
+  isEscritorioOrAdm,
+} from "@/lib/security/permissions";
+
+const importXmlJsonSchema = z.object({
+  companyCnpj: z.string().trim().max(30).optional().nullable(),
+  files: z
+    .array(
+      z
+        .object({
+          name: z.string().trim().max(180).optional(),
+          content: z.string().max(10 * 1024 * 1024).optional(),
+          base64Pdf: z.string().max(14 * 1024 * 1024).optional(),
+        })
+        .refine(
+          (f) => Boolean(f.content || f.base64Pdf),
+          "Cada arquivo precisa de content XML ou base64Pdf."
+        )
+    )
+    .min(1, "Selecione ao menos um arquivo .xml ou .pdf fiscal.")
+    .max(30, "Máximo de 30 arquivos por lote."),
+});
 import {
   ensureSupabaseApiContext,
 } from "@/lib/supabase/api-helpers";
@@ -109,20 +133,27 @@ export async function POST(request: Request) {
       rawFiles.push(await extractEntry(single));
     }
   } else {
-    let body: {
-      companyCnpj?: string | null;
-      files?: Array<{ name?: string; content?: string; base64Pdf?: string }>;
-    };
+    let rawJson: unknown;
     try {
-      body = (await request.json()) as typeof body;
+      rawJson = await request.json();
     } catch {
       return NextResponse.json(
         { ok: false, message: "JSON inválido." },
         { status: 400 }
       );
     }
-    companyCnpjFromClient = body.companyCnpj ?? null;
-    for (const f of body.files ?? []) {
+    const parsedJson = importXmlJsonSchema.safeParse(rawJson);
+    if (!parsedJson.success) {
+      return NextResponse.json(
+        {
+          ok: false,
+          message: parsedJson.error.issues[0]?.message || "Payload inválido.",
+        },
+        { status: 400 }
+      );
+    }
+    companyCnpjFromClient = parsedJson.data.companyCnpj ?? null;
+    for (const f of parsedJson.data.files) {
       if (f.base64Pdf) {
         const bin = Uint8Array.from(Buffer.from(f.base64Pdf, "base64"));
         rawFiles.push({
@@ -164,6 +195,7 @@ export async function POST(request: Request) {
 
     const { ctx, admin } = supabaseGuard;
     if (
+      !isEscritorioOrAdm(ctx.currentUser) &&
       !hasPermission(ctx.currentUser, "recebimentoPrazos") &&
       !hasPermission(ctx.currentUser, "conferenciaEntrada") &&
       !hasAnyAdminPermission(ctx.currentUser)

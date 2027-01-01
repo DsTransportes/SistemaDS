@@ -18,10 +18,9 @@ import {
 } from "@/lib/postel";
 import { verifyPasswordSecure } from "@/lib/security/crypto";
 import {
-  getMasterAdminEmail,
   hasAnyAdminPermission,
   hasPermission,
-  isMasterAdminUser,
+  isAdmUser,
 } from "@/lib/security/permissions";
 import { formatQtyCount, getNfProgressStats } from "@/lib/wms-progress";
 import type {
@@ -199,7 +198,7 @@ export function userCanAccessSession(
 ): boolean {
   if (!user.ativo) return false;
   if (
-    isMasterAdminUser(user) ||
+    isAdmUser(user) ||
     hasPermission(user, "monitoramentoAoVivo") ||
     hasPermission(user, "recebimentoPrazos") ||
     hasPermission(user, "estoqueAutorizarEnvio")
@@ -229,7 +228,7 @@ export function createEntrySession(
   if (!actor.ativo || !hasPermission(actor, "conferenciaEntrada")) {
     return {
       ok: false,
-      message: `Usuário sem permissão para Conferência de Entrada (solicite ao ADM ${getMasterAdminEmail()}).`,
+      message: "Usuário sem permissão para Conferência de Entrada (solicite ao ADM).",
     };
   }
   if (params.nfs.length === 0) {
@@ -482,7 +481,7 @@ export function createOutboundSession(
   if (!actor.ativo || !hasPermission(actor, "conferenciaSaida")) {
     return {
       ok: false,
-      message: `Usuário sem permissão para Conferência de Saída (solicite ao ADM ${getMasterAdminEmail()}).`,
+      message: "Usuário sem permissão para Conferência de Saída (solicite ao ADM).",
     };
   }
   const targetNfs = state.notasFiscais.filter(
@@ -2277,7 +2276,7 @@ export async function removeCargaItemWithAdminAuth(
   let authorizingAdmin: Usuario | null = null;
   if (
     !params.adminEmail &&
-    (actor.perfil === "ADMIN" || isMasterAdminUser(actor)) &&
+    isAdmUser(actor) &&
     actor.ativo &&
     !actor.excluido
   ) {
@@ -2297,7 +2296,7 @@ export async function removeCargaItemWithAdminAuth(
         u.email.toLowerCase() === emailClean &&
         u.ativo &&
         !u.excluido &&
-        (u.perfil === "ADMIN" || isMasterAdminUser(u))
+        isAdmUser(u)
     );
     if (!candidate) {
       return {

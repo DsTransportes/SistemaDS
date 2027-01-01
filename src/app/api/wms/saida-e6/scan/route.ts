@@ -3,14 +3,15 @@ import { z } from "zod";
 import { sanitizeBarcodeOrKeyPostel } from "@/lib/postel";
 import {
   hasPermission,
-  isMasterAdminUser,
+  isAdmUser,
+  isEscritorioOrAdm,
 } from "@/lib/security/permissions";
 import { ensureSupabaseApiContext } from "@/lib/supabase/api-helpers";
 
 const scanE6Schema = z.object({
-  codigoItem: z.string().trim().min(1, "Código do item é obrigatório."),
+  codigoItem: z.string().trim().min(1, "Código do item é obrigatório.").max(120),
   rotaId: z.string().uuid().optional().nullable(),
-  cidadeUf: z.string().trim().optional().nullable(),
+  cidadeUf: z.string().trim().max(120).optional().nullable(),
   motoristaId: z.string().uuid().optional().nullable(),
   conferenteId: z.string().uuid().optional().nullable(),
   cargaVeiculo: z.string().trim().max(80).optional().nullable(),
@@ -25,8 +26,8 @@ export async function POST(request: Request) {
 
   const { ctx } = guard;
   const canOperateE6 =
-    isMasterAdminUser(ctx.currentUser) ||
-    ctx.currentUser.perfil === "ADMIN" ||
+    isAdmUser(ctx.currentUser) ||
+    isEscritorioOrAdm(ctx.currentUser) ||
     hasPermission(ctx.currentUser, "conferenciaSaida") ||
     hasPermission(ctx.currentUser, "estoqueAutorizarEnvio");
 
@@ -71,7 +72,7 @@ export async function POST(request: Request) {
     p_rota_id: parsed.data.rotaId ?? null,
     p_cidade_uf: parsed.data.cidadeUf ?? null,
     p_motorista_id: parsed.data.motoristaId ?? null,
-    p_conferente_id: parsed.data.conferenteId ?? ctx.currentUser.id,
+    p_conferente_id: ctx.currentUser.id,
     p_carga_veiculo: parsed.data.cargaVeiculo ?? null,
   });
 

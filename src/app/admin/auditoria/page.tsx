@@ -15,8 +15,36 @@ export default function LogsAuditoriaPage() {
   );
   const [query, setQuery] = useState("");
 
+  const combinedLogs = useMemo(() => {
+    const base = [...state.auditoriaLogs];
+    const usersById = new Map(state.usuarios.map((u) => [u.id, u]));
+    const extraSecurityEvents = (state.auditLogs ?? [])
+      .filter((al) => al.acao === "LOGOUT")
+      .map((al) => {
+        const actor = al.atorId ? usersById.get(al.atorId) : undefined;
+        return {
+          id: `audit-${al.id}`,
+          categoria: "ACESSO" as CategoriaAuditoria,
+          acao: al.acao,
+          tabelaAfetada: al.alvoTipo,
+          registroId: al.alvoId,
+          atorId: al.atorId ?? "sistema",
+          atorNome: actor?.nome ?? "Operador Autenticado",
+          atorCodigo: actor?.codigoPessoal ?? null,
+          atorPerfil: actor?.perfil ?? "CONFERENTE",
+          detalhes: `Encerramento seguro de sessão (${al.ipOrigem || "local"}).`,
+          dadosAnteriores: null,
+          dadosNovos: al.detalhesJson,
+          criadoEm: al.createdAt,
+        };
+      });
+    return [...base, ...extraSecurityEvents].sort((a, b) =>
+      b.criadoEm.localeCompare(a.criadoEm)
+    );
+  }, [state.auditoriaLogs, state.auditLogs, state.usuarios]);
+
   const filtered = useMemo(() => {
-    return state.auditoriaLogs.filter((log) => {
+    return combinedLogs.filter((log) => {
       if (categoria !== "TODAS" && log.categoria !== categoria) return false;
       if (!query.trim()) return true;
       const hay = [
@@ -28,7 +56,7 @@ export default function LogsAuditoriaPage() {
       ].join(" ");
       return matchesPostelSearch(hay, query);
     });
-  }, [state.auditoriaLogs, categoria, query]);
+  }, [combinedLogs, categoria, query]);
 
   const badgeByCategory: Record<CategoriaAuditoria, string> = {
     USUARIOS: "bg-[#E6F4FD] text-[#007AC2] border-[#0095EB]/30",

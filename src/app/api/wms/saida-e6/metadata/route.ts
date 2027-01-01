@@ -1,13 +1,16 @@
 import { NextResponse } from "next/server";
 import { z } from "zod";
+import { maskDocument, maskPhone } from "@/lib/security/masking";
 import {
   normalizeDriverNamePostel,
   normalizePlatePostel,
   sanitizeBarcodeOrKeyPostel,
 } from "@/lib/postel";
 import {
+  getUserRole,
   hasPermission,
-  isMasterAdminUser,
+  isAdmUser,
+  isEscritorioOrAdm,
 } from "@/lib/security/permissions";
 import {
   ensureSupabaseApiContext,
@@ -61,10 +64,11 @@ export async function GET(request: Request) {
   });
   if (!guard.ok) return guard.response;
 
-  const { ctx } = guard;
+  const { ctx, admin } = guard;
+  const role = getUserRole(ctx.currentUser);
   const canOperateE6 =
-    isMasterAdminUser(ctx.currentUser) ||
-    ctx.currentUser.perfil === "ADMIN" ||
+    isAdmUser(ctx.currentUser) ||
+    isEscritorioOrAdm(ctx.currentUser) ||
     hasPermission(ctx.currentUser, "conferenciaSaida") ||
     hasPermission(ctx.currentUser, "estoqueAutorizarEnvio");
 
@@ -75,6 +79,15 @@ export async function GET(request: Request) {
     );
   }
 
+  let movQuery = ctx.supabase
+    .from("movimentacoes_saida")
+    .select("*")
+    .order("data_hora_saida", { ascending: false })
+    .limit(80);
+  if (role === "CONFERENTE") {
+    movQuery = movQuery.eq("conferente_saida_id", ctx.currentUser.id);
+  }
+
   const [rotasRes, motoristasRes, stockRes, movsRes, excRes, nfsCitiesRes] =
     await Promise.all([
       ctx.supabase
@@ -82,9 +95,9 @@ export async function GET(request: Request) {
         .select("*")
         .eq("ativo", true)
         .order("cidade_uf", { ascending: true }),
-      ctx.supabase
+      admin
         .from("motoristas")
-        .select("*")
+        .select("id, nome, cpf, cnh, telefone, placa_veiculo, ativo")
         .eq("ativo", true)
         .order("nome", { ascending: true }),
       ctx.supabase
@@ -93,16 +106,14 @@ export async function GET(request: Request) {
         .eq("ativo", true)
         .gt("saldo_disponivel", 0)
         .limit(1000),
-      ctx.supabase
-        .from("movimentacoes_saida")
-        .select("*")
-        .order("data_hora_saida", { ascending: false })
-        .limit(80),
-      ctx.supabase
-        .from("log_excecoes_saida")
-        .select("*")
-        .order("data_hora_bip", { ascending: false })
-        .limit(80),
+      movQuery,
+      role === "CONFERENTE"
+        ? Promise.resolve({ data: [] as Record<string, unknown>[] })
+        : ctx.supabase
+            .from("log_excecoes_saida")
+            .select("*")
+            .order("data_hora_bip", { ascending: false })
+            .limit(80),
       ctx.supabase
         .from("notas_fiscais")
         .select("cidade_uf, destinatario_cidade, destinatario_uf, status")
@@ -128,9 +139,24 @@ export async function GET(request: Request) {
   const motoristas = (motoristasRes.data ?? []).map((m) => ({
     id: String(m.id),
     nome: String(m.nome ?? ""),
-    cpf: m.cpf ? String(m.cpf) : null,
-    cnh: m.cnh ? String(m.cnh) : null,
-    telefone: m.telefone ? String(m.telefone) : null,
+    cpf:
+      role === "CONFERENTE"
+        ? null
+        : m.cpf
+          ? maskDocument(String(m.cpf))
+          : null,
+    cnh:
+      role === "CONFERENTE"
+        ? null
+        : m.cnh
+          ? maskDocument(String(m.cnh))
+          : null,
+    telefone:
+      role === "CONFERENTE"
+        ? null
+        : m.telefone
+          ? maskPhone(String(m.telefone))
+          : null,
     placaVeiculo: m.placa_veiculo ? String(m.placa_veiculo) : null,
     ativo: Boolean(m.ativo),
   }));
@@ -246,8 +272,8 @@ export async function POST(request: Request) {
 
   if (data.action === "create_motorista") {
     const canCreateDriver =
-      isMasterAdminUser(ctx.currentUser) ||
-      ctx.currentUser.perfil === "ADMIN" ||
+      isAdmUser(ctx.currentUser) ||
+      isEscritorioOrAdm(ctx.currentUser) ||
       hasPermission(ctx.currentUser, "conferenciaSaida") ||
       hasPermission(ctx.currentUser, "conferenciaEntrada");
     if (!canCreateDriver) {
@@ -263,7 +289,7 @@ export async function POST(request: Request) {
       : null;
     const cpfDigits = data.cpf ? data.cpf.replace(/\D/g, "") || null : null;
 
-    const { data: created, error } = await ctx.supabase
+    const { data: created, error } = await admin
       .from("motoristas")
       .insert({
         nome: nomeClean,
@@ -292,25 +318,36 @@ export async function POST(request: Request) {
       tabelaAfetada: "motoristas",
       registroId: String(created.id),
       detalhes: `Motorista ${nomeClean}${placaClean ? ` (${placaClean})` : ""} cadastrado para expedição E6.`,
+      ipOrigem: guard.ip,
     });
 
+    const actorRole = getUserRole(ctx.currentUser);
     return NextResponse.json({
       ok: true,
       motorista: {
         id: String(created.id),
         nome: String(created.nome),
         placaVeiculo: created.placa_veiculo ? String(created.placa_veiculo) : null,
-        telefone: created.telefone ? String(created.telefone) : null,
-        cpf: created.cpf ? String(created.cpf) : null,
+        telefone:
+          actorRole === "CONFERENTE"
+            ? null
+            : created.telefone
+              ? maskPhone(String(created.telefone))
+              : null,
+        cpf:
+          actorRole === "CONFERENTE"
+            ? null
+            : created.cpf
+              ? maskDocument(String(created.cpf))
+              : null,
         ativo: true,
       },
     });
   }
 
-  // create_rota (somente ADMIN ou quem autoriza envio)
+  // create_rota (somente ESCRITORIO ou ADM autorizado)
   const canCreateRoute =
-    isMasterAdminUser(ctx.currentUser) ||
-    ctx.currentUser.perfil === "ADMIN" ||
+    isEscritorioOrAdm(ctx.currentUser) ||
     hasPermission(ctx.currentUser, "estoqueAutorizarEnvio");
   if (!canCreateRoute) {
     return NextResponse.json(

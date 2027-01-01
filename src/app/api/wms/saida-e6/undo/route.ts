@@ -2,7 +2,8 @@ import { NextResponse } from "next/server";
 import { z } from "zod";
 import {
   hasPermission,
-  isMasterAdminUser,
+  isAdmUser,
+  isEscritorioOrAdm,
 } from "@/lib/security/permissions";
 import { ensureSupabaseApiContext } from "@/lib/supabase/api-helpers";
 
@@ -28,8 +29,8 @@ export async function POST(request: Request) {
 
   const { ctx } = guard;
   const canOperateE6 =
-    isMasterAdminUser(ctx.currentUser) ||
-    ctx.currentUser.perfil === "ADMIN" ||
+    isAdmUser(ctx.currentUser) ||
+    isEscritorioOrAdm(ctx.currentUser) ||
     hasPermission(ctx.currentUser, "conferenciaSaida") ||
     hasPermission(ctx.currentUser, "estoqueAutorizarEnvio");
 

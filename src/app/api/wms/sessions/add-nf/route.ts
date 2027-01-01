@@ -6,6 +6,7 @@ import {
   ensureSupabaseApiContext,
   writeServerAuditLog,
 } from "@/lib/supabase/api-helpers";
+import { isEscritorioOrAdm } from "@/lib/security/permissions";
 import { resolveTreeLinksForNfKeyInSupabase } from "@/lib/supabase/tree-persistence";
 
 const parsedNfBodySchema = z.object({
@@ -142,8 +143,7 @@ export async function POST(request: Request) {
   const isMember =
     sessao.conferente_principal_id === ctx.currentUser.id ||
     Boolean(auxRow) ||
-    ctx.currentUser.isMasterAdmin ||
-    ctx.currentUser.perfil === "ADMIN";
+    isEscritorioOrAdm(ctx.currentUser);
 
   if (!isMember) {
     return NextResponse.json(

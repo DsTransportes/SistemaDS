@@ -1,6 +1,6 @@
 import { createClient } from "@supabase/supabase-js";
 import { NextResponse } from "next/server";
-import { isMasterAdminUser } from "@/lib/security/permissions";
+import { isAdmUser, perfilToRole } from "@/lib/security/permissions";
 import { removeCargaItemSchema } from "@/lib/security/validation";
 import { ensureSupabaseApiContext } from "@/lib/supabase/api-helpers";
 
@@ -61,7 +61,7 @@ export async function POST(request: Request) {
 
   let authorizingAdminId: string | null = null;
   const isCurrentUserAdmin =
-    (ctx.currentUser.perfil === "ADMIN" || isMasterAdminUser(ctx.currentUser)) &&
+    isAdmUser(ctx.currentUser) &&
     ctx.currentUser.ativo &&
     !ctx.currentUser.excluido;
 
@@ -117,16 +117,26 @@ export async function POST(request: Request) {
 
     const { data: admRow, error: admErr } = await admin
       .from("usuarios")
-      .select("id, perfil, is_master_admin, ativo, excluido")
+      .select("id, role, perfil, is_master_admin, ativo, excluido")
       .eq("auth_user_id", authData.user.id)
       .maybeSingle();
+
+    const admRole = admRow
+      ? admRow.is_master_admin
+        ? "ADM"
+        : perfilToRole(
+            typeof admRow.role === "string"
+              ? admRow.role
+              : (admRow.perfil as "ADMIN" | "AUTORIZADO_GESTAO" | "CONFERENTE")
+          )
+      : null;
 
     if (
       admErr ||
       !admRow ||
       !admRow.ativo ||
       admRow.excluido ||
-      (admRow.perfil !== "ADMIN" && !admRow.is_master_admin)
+      admRole !== "ADM"
     ) {
       return NextResponse.json(
         {

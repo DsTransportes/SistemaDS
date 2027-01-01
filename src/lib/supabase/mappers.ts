@@ -1,8 +1,10 @@
 import {
-  isMasterAdminEmail,
   mapDbPermissionsToClient,
+  perfilToRole,
+  roleToPerfil,
 } from "@/lib/security/permissions";
 import type {
+  AuditLog,
   AuditoriaLog,
   AuxiliarSessao,
   Bipagem,
@@ -61,19 +63,21 @@ export function mapEmpresaConfigRow(
 
 export function mapUsuarioRow(row: Record<string, unknown>): Usuario {
   const email = String(row.email ?? "").trim().toLowerCase();
-  const isMasterAdmin =
-    Boolean(row.is_master_admin) || isMasterAdminEmail(email);
-  const perfil: PerfilUsuario = isMasterAdmin
-    ? "ADMIN"
-    : (row.perfil as PerfilUsuario);
+  const rawRole = typeof row.role === "string" ? row.role : undefined;
+  const role = Boolean(row.is_master_admin)
+    ? "ADM"
+    : perfilToRole(rawRole ?? (row.perfil as PerfilUsuario));
+  const perfil: PerfilUsuario = roleToPerfil(role);
+  const isAdm = role === "ADM";
 
   return {
     id: String(row.id),
     nome: String(row.nome ?? ""),
     email,
     perfil,
-    isMasterAdmin,
-    permissoes: mapDbPermissionsToClient(row.permissoes, perfil, isMasterAdmin),
+    role,
+    isMasterAdmin: isAdm,
+    permissoes: mapDbPermissionsToClient(row.permissoes, perfil, role),
     codigoPessoal: String(row.codigo_pessoal ?? ""),
     ativo: Boolean(row.ativo),
     passwordHash: "supabase_managed",
@@ -84,7 +88,8 @@ export function mapUsuarioRow(row: Record<string, unknown>): Usuario {
     excluidoPor: row.excluido_por ? String(row.excluido_por) : null,
     ultimoLoginEm: row.ultimo_login_em ? String(row.ultimo_login_em) : null,
     criadoPor: row.criado_por ? String(row.criado_por) : null,
-    criadoEm: String(row.criado_em ?? new Date().toISOString()),
+    createdAt: String(row.created_at ?? row.criado_em ?? new Date().toISOString()),
+    criadoEm: String(row.criado_em ?? row.created_at ?? new Date().toISOString()),
     atualizadoEm: String(row.atualizado_em ?? new Date().toISOString()),
   };
 }
@@ -476,5 +481,21 @@ export function mapDocumentoVinculadoRow(
     ativo: row.ativo !== false,
     criadoEm: String(row.criado_em ?? ""),
     atualizadoEm: String(row.atualizado_em ?? ""),
+  };
+}
+
+export function mapAuditLogRow(row: Record<string, unknown>): AuditLog {
+  return {
+    id: String(row.id),
+    atorId: row.ator_id ? String(row.ator_id) : null,
+    acao: String(row.acao ?? ""),
+    alvoTipo: String(row.alvo_tipo ?? "sistema"),
+    alvoId: row.alvo_id ? String(row.alvo_id) : null,
+    detalhesJson:
+      row.detalhes_json && typeof row.detalhes_json === "object"
+        ? (row.detalhes_json as Record<string, unknown>)
+        : {},
+    ipOrigem: row.ip_origem ? String(row.ip_origem) : null,
+    createdAt: String(row.created_at ?? new Date().toISOString()),
   };
 }

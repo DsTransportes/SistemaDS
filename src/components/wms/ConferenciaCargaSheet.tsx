@@ -11,7 +11,7 @@ import {
 } from "lucide-react";
 import { TactileButton } from "@/components/ux/TactileButton";
 import { formatDateTimeBR, formatPlate } from "@/lib/nfe-parser";
-import { isMasterAdminUser } from "@/lib/security/permissions";
+import { isAdmUser } from "@/lib/security/permissions";
 import type {
   ConferenciaCargaItem,
   SessaoConferencia,
@@ -45,7 +45,7 @@ export function ConferenciaCargaSheet({
   const isAdminLogged = Boolean(
     currentUser &&
       currentUser.ativo &&
-      (currentUser.perfil === "ADMIN" || isMasterAdminUser(currentUser))
+      isAdmUser(currentUser)
   );
 
   return (
