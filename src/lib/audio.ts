@@ -78,3 +78,24 @@ export function playErrorBuzz(): void {
     navigator.vibrate([120, 60, 180]);
   }
 }
+
+/** Bip agudo e ultra-rápido para leitura contínua Etapa E6 (OK) */
+export function playE6SuccessBeep(): void {
+  playTone(1975.53, 65, "triangle", 0, 0.26);
+  playTone(2489.02, 75, "triangle", 60, 0.22);
+}
+
+/** Som grave de alerta rápido para exceção na Etapa E6 (sem entrada / saldo zerado) */
+export function playE6ExceptionBuzz(): void {
+  playTone(155, 130, "sawtooth", 0, 0.26);
+  playTone(115, 160, "sawtooth", 110, 0.28);
+  if (typeof navigator !== "undefined" && typeof navigator.vibrate === "function") {
+    navigator.vibrate([90, 40, 120]);
+  }
+}
+
+/** Confirmação suave de estorno auditável (Desfazer último bip) */
+export function playE6UndoTone(): void {
+  playTone(659.25, 70, "sine", 0, 0.2);
+  playTone(493.88, 95, "sine", 70, 0.18);
+}

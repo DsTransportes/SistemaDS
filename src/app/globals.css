@@ -52,3 +52,41 @@
 .animate-ds-ripple {
   animation: ds-ripple 0.45s ease-out forwards;
 }
+
+@keyframes ds-e6-green-pulse {
+  0% {
+    box-shadow: 0 0 0 0 rgba(16, 185, 129, 0.55);
+    border-color: #10b981;
+  }
+  50% {
+    box-shadow: 0 0 0 8px rgba(16, 185, 129, 0.22);
+    border-color: #059669;
+  }
+  100% {
+    box-shadow: 0 0 0 0 rgba(16, 185, 129, 0);
+    border-color: #10b981;
+  }
+}
+
+.animate-ds-e6-green {
+  animation: ds-e6-green-pulse 0.36s ease-out forwards;
+}
+
+@keyframes ds-e6-red-flash {
+  0% {
+    box-shadow: 0 0 0 0 rgba(239, 68, 68, 0.55);
+    border-color: #ef4444;
+  }
+  50% {
+    box-shadow: 0 0 0 7px rgba(239, 68, 68, 0.24);
+    border-color: #dc2626;
+  }
+  100% {
+    box-shadow: 0 0 0 0 rgba(239, 68, 68, 0);
+    border-color: #ef4444;
+  }
+}
+
+.animate-ds-e6-red {
+  animation: ds-e6-red-flash 0.3s ease-out forwards;
+}

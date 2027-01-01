@@ -23,6 +23,7 @@ import {
   Truck,
   Users,
   X,
+  Zap,
 } from "lucide-react";
 import { AdminAlertsModal } from "@/components/modals/AdminAlertsModal";
 import { useWms } from "@/components/providers/WmsProvider";
@@ -158,6 +159,13 @@ export function AppShell({
       label: "Estoque & Rastreio",
       shortLabel: "Estoque",
       icon: Boxes,
+      perm: "estoqueAutorizarEnvio",
+    },
+    {
+      href: "/admin/saida-e6",
+      label: "Saída Rápida E6 (Sem NF)",
+      shortLabel: "Saída E6",
+      icon: Zap,
       perm: "estoqueAutorizarEnvio",
     },
     {

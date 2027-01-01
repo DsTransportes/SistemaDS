@@ -475,3 +475,77 @@ export interface WmsStoreState {
   auditoriaLogs: AuditoriaLog[];
   alertasModalAckSessionId?: string | null;
 }
+
+export interface MotoristaCadastro {
+  id: string;
+  nome: string;
+  cpf?: string | null;
+  cnh?: string | null;
+  telefone?: string | null;
+  placaVeiculo?: string | null;
+  ativo: boolean;
+}
+
+export interface RotaExpedicao {
+  id: string;
+  codigo?: string | null;
+  nome: string;
+  cidadeUf: string;
+  uf?: string | null;
+  motoristaPadraoId?: string | null;
+  placaVeiculo?: string | null;
+  status: "PLANEJADA" | "AUTORIZADA" | "EM_EXPEDICAO" | "FINALIZADA" | "CANCELADA";
+  ativo: boolean;
+}
+
+export interface MovimentacaoSaidaE6 {
+  id: string;
+  codigoItem: string;
+  entradaId: string;
+  chaveNfeOrigem: string;
+  rotaId?: string | null;
+  cidadeUf: string;
+  motoristaId?: string | null;
+  conferenteSaidaId: string;
+  dataHoraSaida: string;
+  status: "OK" | "ESTORNO";
+  estornoDeId?: string | null;
+  estornoMotivo?: string | null;
+}
+
+export interface LogExcecaoSaidaE6 {
+  id: string;
+  codigoItem: string;
+  motivo: "SEM_ENTRADA" | "SALDO_ZERADO";
+  rotaId?: string | null;
+  cidadeUf?: string | null;
+  motoristaId?: string | null;
+  conferenteSaidaId: string;
+  dataHoraBip: string;
+  status: "PENDENTE" | "EM_ANALISE" | "RESOLVIDO" | "RESOLVIDA" | "DESCARTADO" | "CANCELADO";
+  resolucaoTipo?: string | null;
+  chaveNfeVinculada?: string | null;
+  observacaoAdm?: string | null;
+  resolvidoPorId?: string | null;
+  resolvidoEm?: string | null;
+}
+
+export interface SaidaE6ScanResponse {
+  status: "OK" | "EXCECAO";
+  movimentacao_id?: string;
+  entrada_id?: string;
+  chave_nfe_origem?: string;
+  saldo_restante?: number;
+  motivo?: "SEM_ENTRADA" | "SALDO_ZERADO";
+  excecao_id?: string;
+}
+
+export interface SaidaE6EstornoResponse {
+  status: "ESTORNADO";
+  tipo: "OK" | "EXCECAO";
+  estorno_id: string;
+  original_id: string;
+  entrada_id?: string;
+  codigo_item: string;
+  saldo_restante?: number;
+}

@@ -1,6 +1,7 @@
 "use client";
 
 import React, { useCallback, useMemo, useState } from "react";
+import Link from "next/link";
 import {
   AlertCircle,
   CheckCircle2,
@@ -10,6 +11,7 @@ import {
   Search,
   Send,
   Square,
+  Zap,
 } from "lucide-react";
 import { AppShell } from "@/components/layout/AppShell";
 import {
@@ -430,6 +432,14 @@ export default function EstoqueRastreioPage() {
                   </span>
                 </TactileButton>
               )}
+
+              <Link
+                href="/admin/saida-e6"
+                className="inline-flex h-9 items-center gap-1.5 rounded-xl border border-[#0095EB]/40 bg-[#E6F4FD] px-3 text-xs font-bold text-[#007AC2] hover:bg-[#0095EB] hover:text-white transition"
+              >
+                <Zap className="h-3.5 w-3.5" />
+                <span>Operação E6 (Sem NF)</span>
+              </Link>
 
               <TactileButton
                 type="button"

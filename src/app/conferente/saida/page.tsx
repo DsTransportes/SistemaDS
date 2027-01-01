@@ -1,9 +1,11 @@
 "use client";
 
 import React, { useMemo, useState } from "react";
+import Link from "next/link";
 import { useRouter } from "next/navigation";
 import {
   AlertTriangle,
+  ArrowRight,
   CheckSquare,
   MapPin,
   PackageCheck,
@@ -11,6 +13,7 @@ import {
   Square,
   UserPlus,
   X,
+  Zap,
 } from "lucide-react";
 import { AppShell } from "@/components/layout/AppShell";
 import {
@@ -128,6 +131,29 @@ export default function ConferenciaSaidaIndexPage() {
       subtitle="Selecione cargas autorizadas pelo escritório e informe motorista e placa de saída"
     >
       <div className="space-y-4">
+        <div className="rounded-2xl border border-[#0095EB]/30 bg-gradient-to-r from-[#0B1C26] to-[#132A38] p-4 text-white shadow-xs flex flex-wrap items-center justify-between gap-3">
+          <div className="space-y-0.5">
+            <span className="inline-flex items-center gap-1 text-[11px] font-bold uppercase tracking-wider text-[#00B4D8]">
+              <Zap className="h-3.5 w-3.5" />
+              Modo E6 • Alta Velocidade
+            </span>
+            <p className="text-sm font-bold">
+              Leitura Contínua por Cidade/UF ou Rota (sem trava por NF)
+            </p>
+            <p className="text-xs text-slate-300">
+              Baixa automática FIFO na câmera com estorno auditável em 1 toque.
+            </p>
+          </div>
+          <Link
+            href="/conferente/saida/e6"
+            className="inline-flex h-10 items-center gap-2 rounded-xl bg-[#0095EB] px-4 text-xs font-bold text-white shadow hover:bg-[#007AC2] transition"
+          >
+            <Zap className="h-3.5 w-3.5" />
+            <span>Abrir Operação E6</span>
+            <ArrowRight className="h-3.5 w-3.5" />
+          </Link>
+        </div>
+
         {errorMsg && (
           <ShakeFeedback shakeKey={errorMsg}>
             <div className="flex items-center gap-2 rounded-xl border border-[#EF4444]/40 bg-[#FEE2E2] p-3 text-xs font-semibold text-[#991B1B]">

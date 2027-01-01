@@ -12,6 +12,7 @@ import {
   PlayCircle,
   Truck,
   Users,
+  Zap,
 } from "lucide-react";
 import { AppShell } from "@/components/layout/AppShell";
 import { useWms } from "@/components/providers/WmsProvider";
@@ -305,14 +306,26 @@ export default function ConferenteHomePage() {
                   </div>
                 )}
 
-                <TactileButton
-                  type="button"
-                  onClick={() => router.push("/conferente/saida")}
-                  className="flex h-12 w-full items-center justify-center gap-2 rounded-xl bg-[#0B1C26] text-sm font-bold text-white shadow hover:bg-[#132A38]"
-                >
-                  <span>Abrir Conferência de Saída</span>
-                  <ArrowRight className="h-4 w-4 text-[#00B4D8]" />
-                </TactileButton>
+                <div className="space-y-2.5">
+                  <TactileButton
+                    type="button"
+                    onClick={() => router.push("/conferente/saida/e6")}
+                    className="flex h-12 w-full items-center justify-center gap-2 rounded-xl bg-[#0095EB] text-sm font-bold text-white shadow hover:bg-[#007AC2]"
+                  >
+                    <Zap className="h-4 w-4" />
+                    <span>Saída Rápida E6 (Contínua sem NF)</span>
+                    <ArrowRight className="h-4 w-4" />
+                  </TactileButton>
+
+                  <TactileButton
+                    type="button"
+                    onClick={() => router.push("/conferente/saida")}
+                    className="flex h-11 w-full items-center justify-center gap-2 rounded-xl bg-[#0B1C26] text-xs font-bold text-white shadow hover:bg-[#132A38]"
+                  >
+                    <span>Conferência de Saída por NFs Autorizadas</span>
+                    <ArrowRight className="h-4 w-4 text-[#00B4D8]" />
+                  </TactileButton>
+                </div>
               </div>
             ),
           },

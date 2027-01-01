@@ -40,6 +40,8 @@ interface BarcodeCameraScannerProps {
   simulatedOptions?: SimulatedBarcodeOption[];
   autoStart?: boolean;
   disabled?: boolean;
+  debounceMs?: number;
+  feedbackTone?: "ok" | "exception" | null;
 }
 
 const OCR_STEPS = [
@@ -57,6 +59,8 @@ export function BarcodeCameraScanner({
   simulatedOptions = [],
   autoStart = false,
   disabled = false,
+  debounceMs = 1400,
+  feedbackTone = null,
 }: BarcodeCameraScannerProps) {
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
@@ -169,16 +173,16 @@ export function BarcodeCameraScanner({
       setKeyWarning(null);
       if (
         method === "CAMERA" &&
-        lastScanRef.current.code === clean &&
-        now - lastScanRef.current.at < 1400
+        lastScanRef.current.code === clean.toUpperCase() &&
+        now - lastScanRef.current.at < debounceMs
       ) {
         return;
       }
-      lastScanRef.current = { code: clean, at: now };
+      lastScanRef.current = { code: clean.toUpperCase(), at: now };
       triggerHapticTap(15);
       onDetectedRef.current(clean, method);
     },
-    [mode]
+    [mode, debounceMs]
   );
 
   const startCamera = useCallback(async () => {
@@ -412,8 +416,17 @@ export function BarcodeCameraScanner({
     setShowManualFallback(false);
   };
 
+  const containerBorderClass =
+    feedbackTone === "ok"
+      ? "border-[#10B981] ring-4 ring-[#10B981]/50 shadow-[0_0_24px_rgba(16,185,129,0.32)]"
+      : feedbackTone === "exception"
+      ? "border-[#EF4444] ring-4 ring-[#EF4444]/50 shadow-[0_0_20px_rgba(239,68,68,0.28)]"
+      : "border-[#E2E8F0] shadow-sm";
+
   return (
-    <div className="rounded-2xl border border-[#E2E8F0] bg-white shadow-sm overflow-hidden">
+    <div
+      className={`rounded-2xl border-2 bg-white overflow-hidden transition-all duration-150 ${containerBorderClass}`}
+    >
       {/* Cabeçalho #0B1C26 */}
       <div className="flex flex-wrap items-center justify-between gap-2 bg-[#0B1C26] px-4 py-3 text-white">
         <div className="flex items-center gap-2.5">
